@@ -3,7 +3,8 @@
 The coordinator owns one process per canonical method for the lifetime of
 the application.  A pair submits only the methods that are ready for it;
 every outcome is published as soon as its worker returns, and a pair is
-"complete" when all *submitted* methods are terminal.  There is no compute
+"complete" when all submitted executions are terminal. Solver variants share
+their Method's persistent process and retain separate queue/completion identities.  There is no compute
 deadline: a worker is only replaced when its process exits.
 """
 
@@ -29,6 +30,8 @@ except ImportError:  # Python 3.10 runtime supported by Workstation.
 from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_IDS
 from Workstation.workstation_core.method_evaluation import (
     METHOD_EVALUATION_PRIMARY_METHOD,
+    METHOD_EVALUATION_REQUEST_SCHEMA_V2,
+    METHOD_EVALUATION_BUNDLE_SCHEMA_V2,
     METHOD_EVALUATION_QUEUE_LIMIT,
     MethodEvaluationBundle,
     MethodEvaluationOutcome,
@@ -88,6 +91,29 @@ def _configure_child_threads() -> None:
         pass
 
 
+EvaluationKey = str | tuple[str, str, str]
+
+
+def _evaluation_key(value: MethodEvaluationRequest | MethodEvaluationOutcome) -> EvaluationKey:
+    return value.execution_key if value.solver_run_id else value.method_id
+
+
+def _bundle_solver_identity(requests, primary_solver_run_id=""):
+    if requests[0].schema == METHOD_EVALUATION_REQUEST_SCHEMA_V2:
+        return {"schema": METHOD_EVALUATION_BUNDLE_SCHEMA_V2,
+                "primary_solver_run_id": primary_solver_run_id}
+    return {}
+
+
+def _validate_primary_selection(requests, primary_solver_run_id):
+    primary = tuple(row for row in requests if row.method_id == METHOD_EVALUATION_PRIMARY_METHOD)
+    if primary_solver_run_id:
+        if not any(row.solver_run_id == primary_solver_run_id for row in primary):
+            raise ValueError("primary_solver_run_id does not identify a primary-method request")
+    elif len(primary) > 1:
+        raise ValueError("multiple primary-method requests require primary_solver_run_id")
+
+
 def _request_identity(request: MethodEvaluationRequest) -> dict[str, object]:
     return {
         "measurement_id": request.measurement_id,
@@ -96,6 +122,8 @@ def _request_identity(request: MethodEvaluationRequest) -> dict[str, object]:
         "snapshot_sha256": request.snapshot_sha256,
         "request_generation": request.request_generation,
         "method_id": request.method_id,
+        **({"solver_config_id": request.solver_config_id, "solver_run_id": request.solver_run_id}
+           if request.solver_run_id else {}),
     }
 
 
@@ -163,6 +191,7 @@ class MethodEvaluationSubmission:
     accepted: bool
     pair_id: str
     submitted_method_ids: tuple[str, ...] = ()
+    submitted_execution_keys: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -184,10 +213,10 @@ class MethodEvaluationPoll:
 
 @dataclass
 class _PairJob:
-    requests: dict[str, MethodEvaluationRequest]
+    requests: dict[EvaluationKey, MethodEvaluationRequest]
     planned_methods: dict[str, str] = field(default_factory=dict)
-    outcomes: dict[str, MethodEvaluationOutcome] = field(default_factory=dict)
-    dispatched: set[str] = field(default_factory=set)
+    outcomes: dict[EvaluationKey, MethodEvaluationOutcome] = field(default_factory=dict)
+    dispatched: set[EvaluationKey] = field(default_factory=set)
 
     @property
     def first(self) -> MethodEvaluationRequest:
@@ -197,8 +226,10 @@ class _PairJob:
     def complete(self) -> bool:
         return set(self.outcomes) == set(self.requests)
 
-    def request_for(self, method_id: str) -> MethodEvaluationRequest:
-        return self.requests[method_id]
+    primary_solver_run_id: str = ""
+
+    def request_for(self, key: EvaluationKey) -> MethodEvaluationRequest:
+        return self.requests[key]
 
 
 @dataclass
@@ -219,7 +250,21 @@ def validate_submission(
     """Validate one pair's request subset and return it in canonical order."""
 
     frozen = tuple(requests)
-    canonical_method_order(request.method_id for request in frozen)
+    if frozen and frozen[0].schema == METHOD_EVALUATION_REQUEST_SCHEMA_V2:
+        if any(row.schema != METHOD_EVALUATION_REQUEST_SCHEMA_V2 for row in frozen):
+            raise ValueError("submission cannot mix legacy and solver-aware requests")
+        canonical_method_order(dict.fromkeys(row.method_id for row in frozen))
+        ranks = [MEASUREMENT_METHOD_IDS.index(row.method_id) for row in frozen]
+        if ranks != sorted(ranks):
+            raise ValueError("requests must be grouped in canonical method order")
+        if len({row.execution_key for row in frozen}) != len(frozen):
+            raise ValueError("duplicate solver execution in submission")
+        if len({row.solver_run_id for row in frozen}) != len(frozen):
+            raise ValueError("duplicate solver_run_id in submission")
+    else:
+        canonical_method_order(request.method_id for request in frozen)
+        if any(row.solver_run_id for row in frozen):
+            raise ValueError("submission cannot mix legacy and solver-aware requests")
     first = frozen[0]
     for request in frozen:
         if (
@@ -265,9 +310,8 @@ class _MethodEvaluationRuntime:
 
     def pending_method_count(self, method_id: str) -> int:
         return sum(
-            1
-            for job in self._jobs.values()
-            if method_id in job.requests and method_id not in job.outcomes
+            1 for job in self._jobs.values() for key, request in job.requests.items()
+            if request.method_id == method_id and key not in job.outcomes
         )
 
     @property
@@ -327,8 +371,8 @@ class _MethodEvaluationRuntime:
     def status_rows(self) -> tuple[dict[str, object], ...]:
         pending = {method: 0 for method in MEASUREMENT_METHOD_IDS}
         for job in self._jobs.values():
-            for method in job.requests.keys() - job.outcomes.keys():
-                pending[method] += 1
+            for key in job.requests.keys() - job.outcomes.keys():
+                pending[job.requests[key].method_id] += 1
         rows = []
         for method in MEASUREMENT_METHOD_IDS:
             slot = self._slots.get(method)
@@ -344,6 +388,8 @@ class _MethodEvaluationRuntime:
                 "worker_generation": self._slot_generations[method],
                 "measurement_id": "" if request is None else request.measurement_id,
                 "pair_id": "" if request is None else request.pair_id,
+                "solver_run_id": "" if request is None else request.solver_run_id,
+                "solver_config_id": "" if request is None else request.solver_config_id,
                 "request_generation": None if request is None else request.request_generation,
                 "worker_started_monotonic_ns": 0 if slot is None else slot.started_monotonic_ns,
                 "dispatched_monotonic_ns": 0 if slot is None else slot.dispatched_monotonic_ns,
@@ -370,6 +416,8 @@ class _MethodEvaluationRuntime:
         elif request is None or (request.pair_id, request.request_generation) != (
             payload["pair_id"], payload["request_generation"],
         ):
+            return result
+        if request is not None and request.solver_run_id and payload.get("solver_run_id") != request.solver_run_id:
             return result
         # Drain an already completed response before deciding to interrupt it.
         if slot is not None:
@@ -407,20 +455,25 @@ class _MethodEvaluationRuntime:
         requests: Sequence[MethodEvaluationRequest],
         *,
         planned_methods: Mapping[str, str] | None = None,
+        primary_solver_run_id: str = "",
     ) -> MethodEvaluationSubmission:
         if self._closed:
             raise RuntimeError("method evaluation coordinator is closed")
         frozen = validate_submission(requests)
+        _validate_primary_selection(frozen, primary_solver_run_id)
         first = frozen[0]
         key = (first.pair_id, first.request_generation)
         if key in self._jobs:
             raise ValueError("duplicate method evaluation pair submission")
         job = _PairJob(
-            requests={request.method_id: request for request in frozen},
+            requests={_evaluation_key(request): request for request in frozen},
+            primary_solver_run_id=primary_solver_run_id,
             planned_methods=dict(planned_methods or {}),
         )
+        admitted_counts: dict[str, int] = {}
         for request in frozen:
-            if self.pending_method_count(request.method_id) >= self._queue_limit:
+            pending_count = self.pending_method_count(request.method_id) + admitted_counts.get(request.method_id, 0)
+            if pending_count >= self._queue_limit:
                 outcome = failed_outcome(
                     request,
                     status="BACKPRESSURE_BLOCKED",
@@ -429,8 +482,10 @@ class _MethodEvaluationRuntime:
                         f"{self._queue_limit} reached"
                     ),
                 )
-                job.outcomes[request.method_id] = outcome
+                job.outcomes[_evaluation_key(request)] = outcome
                 self._outcomes_ready.append(outcome)
+            else:
+                admitted_counts[request.method_id] = admitted_counts.get(request.method_id, 0) + 1
         self._jobs[key] = job
         if self._started:
             self._dispatch_all()
@@ -438,7 +493,8 @@ class _MethodEvaluationRuntime:
         return MethodEvaluationSubmission(
             accepted=True,
             pair_id=first.pair_id,
-            submitted_method_ids=tuple(request.method_id for request in frozen),
+            submitted_method_ids=tuple(dict.fromkeys(request.method_id for request in frozen)),
+            submitted_execution_keys=tuple(request.execution_key for request in frozen),
         )
 
     def _dispatch_all(self) -> None:
@@ -450,18 +506,17 @@ class _MethodEvaluationRuntime:
         if slot is None or slot.current is not None:
             return
         for job in self._jobs.values():
-            if (
-                method_id not in job.requests
-                or method_id in job.outcomes
-                or method_id in job.dispatched
-            ):
+            pending = next(((key, request) for key, request in job.requests.items()
+                if request.method_id == method_id and key not in job.outcomes
+                and key not in job.dispatched), None)
+            if pending is None:
                 continue
-            request = job.request_for(method_id)
+            key, request = pending
             try:
                 slot.input_queue.put_nowait(request.to_mapping())
             except queue.Full:
                 return
-            job.dispatched.add(method_id)
+            job.dispatched.add(key)
             slot.current = request
             slot.dispatched_monotonic_ns = time.monotonic_ns()
             slot.started_monotonic_ns = 0
@@ -475,21 +530,30 @@ class _MethodEvaluationRuntime:
             and str(message.get("method_id") or "") == request.method_id
             and str(message.get("pair_id") or "") == request.pair_id
             and int(message.get("request_generation", -1)) == request.request_generation
+            and (not request.solver_run_id or (
+                message.get("solver_run_id") == request.solver_run_id
+                and message.get("solver_config_id") == request.solver_config_id
+            ))
         )
 
     def _record_outcome(self, outcome: MethodEvaluationOutcome) -> None:
         key = (outcome.pair_id, outcome.request_generation)
         job = self._jobs.get(key)
-        if job is None or outcome.method_id in job.outcomes:
+        execution_key = _evaluation_key(outcome)
+        if job is None or execution_key in job.outcomes:
             return
-        if outcome.method_id not in job.requests:
+        if execution_key not in job.requests:
             return
-        request = job.request_for(outcome.method_id)
+        request = job.request_for(execution_key)
         if (
             outcome.measurement_id != request.measurement_id
             or outcome.pair_sequence != request.pair_sequence
             or outcome.snapshot_sha256 != request.snapshot_sha256
             or outcome.method_instance_id != request.method_instance_id
+            or outcome.solver_id != request.solver_id
+            or outcome.observation_set_id != request.observation_set_id
+            or outcome.pose_solution_id != request.pose_solution_id
+            or outcome.batch_id != request.batch_id
         ):
             outcome = failed_outcome(
                 request,
@@ -497,7 +561,7 @@ class _MethodEvaluationRuntime:
                 reason="worker outcome identity mismatch",
                 worker_started_monotonic_ns=outcome.worker_started_monotonic_ns,
             )
-        job.outcomes[outcome.method_id] = outcome
+        job.outcomes[execution_key] = outcome
         self._outcomes_ready.append(outcome)
 
     def _finish_slot_with(self, slot: _WorkerSlot, outcome: MethodEvaluationOutcome) -> None:
@@ -623,15 +687,14 @@ class _MethodEvaluationRuntime:
                 continue
             first = job.first
             bundle = MethodEvaluationBundle(
+                **_bundle_solver_identity(tuple(job.requests.values()), job.primary_solver_run_id),
                 measurement_id=first.measurement_id,
                 pair_id=first.pair_id,
                 pair_sequence=first.pair_sequence,
                 snapshot_sha256=first.snapshot_sha256,
                 request_generation=first.request_generation,
                 outcomes=tuple(
-                    job.outcomes[method_id]
-                    for method_id in MEASUREMENT_METHOD_IDS
-                    if method_id in job.outcomes
+                    job.outcomes[key] for key in job.requests
                 ),
                 snapshot_payload=dict(first.snapshot_payload),
                 planned_methods=dict(job.planned_methods),
@@ -728,7 +791,8 @@ class MethodEvaluationCoordinator:
         self._pending_requests: dict[
             tuple[str, int], tuple[MethodEvaluationRequest, ...]
         ] = {}
-        self._pending_jobs: dict[tuple[str, int], set[str]] = {}
+        self._pending_jobs: dict[tuple[str, int], set[EvaluationKey]] = {}
+        self._pending_primary_runs: dict[tuple[str, int], str] = {}
         self._worker_generations = {
             method_id: 0 for method_id in MEASUREMENT_METHOD_IDS
         }
@@ -758,7 +822,7 @@ class MethodEvaluationCoordinator:
 
         with self._lock:
             return {
-                key: tuple(sorted(methods))
+                key: tuple(sorted({item[0] if isinstance(item, tuple) else item for item in methods}))
                 for key, methods in self._pending_jobs.items()
                 if methods
             }
@@ -801,7 +865,8 @@ class MethodEvaluationCoordinator:
             }
 
     def restart_method(self, method_id: str, *, expected_worker_generation: int,
-                       expected_pair_id: str, expected_request_generation: int | None) -> dict[str, object]:
+                       expected_pair_id: str, expected_request_generation: int | None,
+                       expected_solver_run_id: str | None = None) -> dict[str, object]:
         if method_id not in MEASUREMENT_METHOD_IDS:
             raise ValueError(f"unsupported measurement method: {method_id}")
         with self._lock:
@@ -814,6 +879,8 @@ class MethodEvaluationCoordinator:
                 row["worker_generation"], row["pair_id"], row["request_generation"]
             ) != (expected_worker_generation, expected_pair_id, expected_request_generation):
                 return {"accepted": False, "reason": "worker or request identity changed"}
+            if row.get("solver_run_id") and expected_solver_run_id != row["solver_run_id"]:
+                return {"accepted": False, "reason": "solver request identity changed"}
             self._restart_sequence += 1
             command_id = f"method-restart-{self._restart_sequence}"
             payload = {
@@ -821,6 +888,7 @@ class MethodEvaluationCoordinator:
                 "worker_generation": expected_worker_generation,
                 "pair_id": expected_pair_id, "request_generation": expected_request_generation,
                 "measurement_id": row["measurement_id"],
+                "solver_run_id": row.get("solver_run_id", ""),
             }
             self._restart_pending[method_id] = command_id
             self._commands.put(("restart", payload))
@@ -844,23 +912,27 @@ class MethodEvaluationCoordinator:
         requests: Sequence[MethodEvaluationRequest],
         *,
         planned_methods: Mapping[str, str] | None = None,
+        primary_solver_run_id: str = "",
     ) -> MethodEvaluationSubmission:
         if self._close_requested or self._closed_event.is_set():
             reason = self._actor_error or "method evaluation coordinator is closed"
             raise RuntimeError(reason)
         frozen = validate_submission(requests)
+        _validate_primary_selection(frozen, primary_solver_run_id)
         first = frozen[0]
         key = (first.pair_id, first.request_generation)
         with self._lock:
             if key in self._pending_requests:
                 raise ValueError("duplicate method evaluation pair submission")
             self._pending_requests[key] = frozen
-            self._pending_jobs[key] = {request.method_id for request in frozen}
-        self._commands.put(("submit", (frozen, dict(planned_methods or {}))))
+            self._pending_jobs[key] = {_evaluation_key(request) for request in frozen}
+            self._pending_primary_runs[key] = primary_solver_run_id
+        self._commands.put(("submit", (frozen, dict(planned_methods or {}), primary_solver_run_id)))
         return MethodEvaluationSubmission(
             accepted=True,
             pair_id=first.pair_id,
-            submitted_method_ids=tuple(request.method_id for request in frozen),
+            submitted_method_ids=tuple(dict.fromkeys(request.method_id for request in frozen)),
+            submitted_execution_keys=tuple(request.execution_key for request in frozen),
         )
 
     def poll(self) -> MethodEvaluationPoll:
@@ -906,11 +978,12 @@ class MethodEvaluationCoordinator:
             for outcome in polled.outcomes:
                 pending = self._pending_jobs.get((outcome.pair_id, outcome.request_generation))
                 if pending is not None:
-                    pending.discard(outcome.method_id)
+                    pending.discard(_evaluation_key(outcome))
             for bundle in polled.completed_bundles:
                 key = (bundle.pair_id, bundle.request_generation)
                 self._pending_jobs.pop(key, None)
                 self._pending_requests.pop(key, None)
+                self._pending_primary_runs.pop(key, None)
         if polled.outcomes or polled.completed_bundles:
             self._results.put(polled)
 
@@ -919,6 +992,8 @@ class MethodEvaluationCoordinator:
         with self._lock:
             pending = tuple(self._pending_requests.values())
             pending_jobs = dict(self._pending_jobs)
+            primary_runs = dict(self._pending_primary_runs)
+            self._pending_primary_runs.clear()
             self._pending_requests.clear()
             self._pending_jobs.clear()
             self._actor_error = reason
@@ -930,7 +1005,7 @@ class MethodEvaluationCoordinator:
             failed = tuple(
                 failed_outcome(request, status="FAILED", reason=reason)
                 for request in requests
-                if request.method_id in remaining
+                if _evaluation_key(request) in remaining
             )
             outcomes.extend(failed)
             # Completed methods of this pair were already published; the
@@ -939,6 +1014,7 @@ class MethodEvaluationCoordinator:
             if len(failed) == len(requests):
                 bundles.append(
                     MethodEvaluationBundle(
+                        **_bundle_solver_identity(requests, primary_runs.get((first.pair_id, first.request_generation), "")),
                         measurement_id=first.measurement_id,
                         pair_id=first.pair_id,
                         pair_sequence=first.pair_sequence,
@@ -1004,8 +1080,12 @@ class MethodEvaluationCoordinator:
                         self._results.put(MethodEvaluationPoll(recovery_events=(result,)))
                         continue
                     if command == "submit":
-                        requests, planned_methods = payload  # type: ignore[misc]
-                        runtime.submit(requests, planned_methods=planned_methods)
+                        requests, planned_methods, primary_run = payload  # type: ignore[misc]
+                        runtime.submit(requests, planned_methods=planned_methods, primary_solver_run_id=primary_run)
+                        if requests[0].solver_run_id and not any(
+                            row.method_id == METHOD_EVALUATION_PRIMARY_METHOD for row in requests
+                        ):
+                            runtime.start_comparison_workers()
                 if not closing:
                     polled = runtime.poll()
                     self._publish_poll(polled, runtime)
@@ -1028,6 +1108,7 @@ class MethodEvaluationCoordinator:
             with self._lock:
                 self._pending_requests.clear()
                 self._pending_jobs.clear()
+                self._pending_primary_runs.clear()
             self._closed_event.set()
 
     def __enter__(self) -> Self:

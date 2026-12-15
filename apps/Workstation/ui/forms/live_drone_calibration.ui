@@ -1,0 +1,297 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ui version="4.0">
+ <class>LiveDroneCalibrationPane</class>
+ <widget class="QWidget" name="LiveDroneCalibrationPane">
+  <layout class="QVBoxLayout" name="liveDroneLayout">
+   <property name="leftMargin">
+    <number>6</number>
+   </property>
+   <property name="topMargin">
+    <number>6</number>
+   </property>
+   <property name="rightMargin">
+    <number>6</number>
+   </property>
+   <property name="bottomMargin">
+    <number>6</number>
+   </property>
+   <property name="spacing">
+    <number>3</number>
+   </property>
+   <item>
+    <layout class="QHBoxLayout" name="commandsLayout">
+     <item>
+      <widget class="QPushButton" name="start_button">
+       <property name="text">
+        <string>실시간 보정 시작</string>
+       </property>
+       <property name="toolTip">
+        <string>현재 좌우 객체 인식과 비행 드론 GNSS의 대응 관측을 수집합니다. 일반 Measurement 시작과 독립적입니다.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="stop_button">
+       <property name="text">
+        <string>수집 종료</string>
+       </property>
+       <property name="toolTip">
+        <string>새 관측 수집을 멈추고 진행 중인 최종 보정을 정리합니다. 카메라 미리보기와 객체 인식은 계속됩니다.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="save_button">
+       <property name="text">
+        <string>보정 파일 저장…</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="status_label">
+       <property name="text">
+        <string>--</string>
+       </property>
+       <property name="wordWrap">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="sourceCountsLayout" stretch="3,2">
+     <item>
+      <widget class="QLabel" name="source_label">
+       <property name="text">
+        <string>드론 GNSS: --</string>
+       </property>
+       <property name="wordWrap">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="counts_label">
+       <property name="text">
+        <string>수집 -- · 채택 -- · 제외 -- · 대기 --</string>
+       </property>
+       <property name="wordWrap">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="latest_error_label">
+     <property name="text">
+      <string>새 평가 쌍 · 위치 오차 -- · 거리 오차 --</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QWidget" name="preview_host">
+     <layout class="QVBoxLayout" name="preview_layout">
+      <property name="leftMargin">
+       <number>0</number>
+      </property>
+      <property name="topMargin">
+       <number>0</number>
+      </property>
+      <property name="rightMargin">
+       <number>0</number>
+      </property>
+      <property name="bottomMargin">
+       <number>0</number>
+      </property>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QTableWidget" name="reference_table">
+     <property name="minimumSize">
+      <size>
+       <width>0</width>
+       <height>82</height>
+      </size>
+     </property>
+     <property name="maximumSize">
+      <size>
+       <width>16777215</width>
+       <height>82</height>
+      </size>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QToolButton" name="details_toggle">
+     <property name="text">
+      <string>검증·관측 상세</string>
+     </property>
+     <property name="checkable">
+      <bool>true</bool>
+     </property>
+     <property name="checked">
+      <bool>false</bool>
+     </property>
+     <property name="toolButtonStyle">
+      <enum>Qt::ToolButtonTextBesideIcon</enum>
+     </property>
+     <property name="arrowType">
+      <enum>Qt::RightArrow</enum>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QWidget" name="details_content">
+     <layout class="QVBoxLayout" name="detailsLayout">
+      <item>
+       <widget class="QLabel" name="overlay_note">
+        <property name="text">
+         <string>영상은 실시간 미리보기입니다. 아래 오차는 표시된 평가 쌍·모델·기준시각의 결과이며 현재 미리보기와 같다고 가정하지 않습니다.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="training_label">
+        <property name="text">
+         <string>보정 모델·훈련 지표: --</string>
+        </property>
+        <property name="wordWrap">
+         <bool>false</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QGroupBox" name="reference_group">
+        <property name="title">
+         <string>새 영상 쌍의 GNSS 기준 비교 · 보정 지표와 별도</string>
+        </property>
+        <layout class="QVBoxLayout" name="referenceLayout">
+         <property name="leftMargin">
+          <number>6</number>
+         </property>
+         <property name="topMargin">
+          <number>6</number>
+         </property>
+         <property name="rightMargin">
+          <number>6</number>
+         </property>
+         <property name="bottomMargin">
+          <number>6</number>
+         </property>
+         <property name="spacing">
+          <number>4</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="reference_identity_label">
+           <property name="text">
+            <string>평가 쌍 -- · 모델 -- · 기준시각 -- · age --</string>
+           </property>
+           <property name="wordWrap">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="reference_reason_label">
+           <property name="text">
+            <string>비교 가능한 새 영상 쌍과 GNSS를 기다립니다.</string>
+           </property>
+           <property name="wordWrap">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="error_contract">
+           <property name="text">
+            <string>위치: 동일 NED 원점의 [North, East, Down] m · 위치 오차: 벡터 차의 크기 · 거리 오차: 영상−GNSS</string>
+           </property>
+           <property name="wordWrap">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
+      <item>
+       <widget class="QToolButton" name="reuse_group">
+        <property name="text">
+         <string>저장한 보정 파일 재사용</string>
+        </property>
+        <property name="checkable">
+         <bool>true</bool>
+        </property>
+        <property name="checked">
+         <bool>false</bool>
+        </property>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonTextBesideIcon</enum>
+        </property>
+        <property name="arrowType">
+         <enum>Qt::RightArrow</enum>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QWidget" name="reuse_content">
+        <layout class="QVBoxLayout" name="reuseContentLayout">
+         <item>
+          <widget class="QLabel" name="profile_label">
+           <property name="text">
+            <string>저장·사용 후보: --
+연결된 파일: --</string>
+           </property>
+           <property name="wordWrap">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <layout class="QHBoxLayout" name="reuseActionsLayout">
+           <item>
+            <widget class="QPushButton" name="load_button">
+             <property name="text">
+              <string>보정 파일 불러오기…</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QPushButton" name="use_button">
+             <property name="text">
+              <string>이 파일 사용</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <spacer name="reuseSpacer">
+             <property name="orientation">
+              <enum>Qt::Horizontal</enum>
+             </property>
+             <property name="sizeHint" stdset="0">
+              <size>
+               <width>10</width>
+               <height>10</height>
+              </size>
+             </property>
+            </spacer>
+           </item>
+          </layout>
+         </item>
+        </layout>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources />
+ <connections />
+</ui>

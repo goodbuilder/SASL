@@ -1,0 +1,148 @@
+{
+  "status": "READ_ONLY_SOURCE_SNAPSHOT",
+  "scope": "source contract inspection, not a live execution claim",
+  "sources": [
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/campaign_run.py",
+      "sha256": "64d773c5f7369e223c67a08f826f8fd4e9e843aa03c7bdab1c6a08e618436101",
+      "bytes": 44305
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/workbook_campaign.py",
+      "sha256": "db2e60b8b2ae4df9f93ee62145c9571020e12943abfd3f61693602f62772fdbe",
+      "bytes": 93637
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/campaign_preflight.py",
+      "sha256": "d86cfd6b9a19459eba435bd6676a5888dc0b7402422fbb11c6d5b72ad99d4a65",
+      "bytes": 31182
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/flight_controller.py",
+      "sha256": "d91135d68fbee0f647121da2a691da709491978616f5b78d7ea7caa50223d8ee",
+      "bytes": 46587
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/descent_limit_override.py",
+      "sha256": "7c41345af9c633b7eb2092a4620bd381775562e6b0ac50fafa7bc3c954e1b4cc",
+      "bytes": 5848
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/descent_limit_readback.py",
+      "sha256": "73d7cb44d99c8763399056453f0c6edb9090523a711df4c1d248bd1b6775751a",
+      "bytes": 9631
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/preflight_capture.py",
+      "sha256": "54213a957354d475c4d95caff3e8a02fbc52452dc0f4ded8ac687faaf73d7a6a",
+      "bytes": 16467
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/capture_streams.py",
+      "sha256": "b42f2e6d56bb1862c0ec8bd3d4c436ac6a0635cdd7d2f8d13bc91ef25fe3e8ec",
+      "bytes": 9437
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/state_recorder.py",
+      "sha256": "d1f8ac8a34a3e8793b2ee7f818de2ed22c061d76efd7d8a4bcfe782b4d525485",
+      "bytes": 13428
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/postprocess_detections.py",
+      "sha256": "a3313bc2d606b5eb76987f9543a54ccb1b2f2209e51aaf05ec9890891e3e6048",
+      "bytes": 16551
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/qc_attempt.py",
+      "sha256": "0ddd10787c92b8443ddfb9bee9b33f06e86f2e184a552c9d161284cb25010db8",
+      "bytes": 42357
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/analyze_campaign.py",
+      "sha256": "a19383d76b279fc3ccc3c1ddfaf6dd7c9c2aa8e0facc0ca18ba602f44e1be09a",
+      "bytes": 164790
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/calibration_solver.py",
+      "sha256": "8d36183ff043353bb3266d6e8f851e575e5d208ea4fb120618c3f2a2427ef9f7",
+      "bytes": 35333
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/camera_frame_contract.py",
+      "sha256": "6a17263f7abb3ad9a1d6cad90b8ad07680a45dde7f83bbbc4e013566589db029",
+      "bytes": 1707
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/generate_sensor_observations.py",
+      "sha256": "113d5ede0befda21bc19118021a3393ab7ffbf08d164dbe0c1ee7e793fed3536",
+      "bytes": 12457
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/generate_drone_rtk_observations.py",
+      "sha256": "fe882b330c1419d56195d0cbb5d9a4c57f657377072db117130727a14a92744e",
+      "bytes": 10317
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/reuse_mc100_analysis.py",
+      "sha256": "72e66752d2105513d65d61fcbdba04c658048676618415e009be1b66dc652d53",
+      "bytes": 18974
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/V0_REEVALUATION.md",
+      "sha256": "325adc13dbf26f8bde448e4bde8f9b9350b72d6081b31fb1aaadc80d81979e3a",
+      "bytes": 4734
+    },
+    {
+      "path_from_simulation_root": "docs/changes/20261106-descent-limit-2m/verification.md",
+      "sha256": "f6b4cb641c41164caac08a4383916352b66fbedd9f73c070eae51877488389a3",
+      "bytes": 11595
+    },
+    {
+      "path_from_simulation_root": "config/campaign/development/descent_limit_comparison.xlsx",
+      "sha256": "e841c6eee2e22e46ed4f433b975e220652c621d33ede2f0a93b8da9d1471605c",
+      "bytes": 38836
+    },
+    {
+      "path_from_simulation_root": "stereo_ground_sim/worlds/stereo_ground_drone.sdf",
+      "sha256": "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+      "bytes": 13117
+    },
+    {
+      "path_from_simulation_root": "install/stereo_ground_sim/share/stereo_ground_sim/worlds/stereo_ground_drone.sdf",
+      "sha256": "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+      "bytes": 13117
+    },
+    {
+      "path_from_simulation_root": "outputs/descent_limit_comparison_20261106_001/comparison.json",
+      "sha256": "c0f8b6baee545d84be401981450be4493f4c6c79c4de7bcd9c2c0dc7d61049f9",
+      "bytes": 5203689
+    },
+    {
+      "path_from_simulation_root": "outputs/paper_reanalysis_20261106_002/mc100_reuse/report_completion.json",
+      "sha256": "e701761838a0f0b3fae700ddc749171b51da4d1610ecd33e87a7ba404c9dacdd",
+      "bytes": 3370
+    },
+    {
+      "path_from_simulation_root": "backups/MC100_preservation_20261021_101053/verification.json",
+      "sha256": "e2d98d6ee1981a7a29487666643d352066e4ac90c3c5079bfa52963bcb84e650",
+      "bytes": 745
+    },
+    {
+      "path_from_simulation_root": "작업지시서/stereo_calibration_39run_package_v1_2/03_experiment_spec.json",
+      "sha256": "301a50071ed48d8e866ac45f5fb65236a07066fcad852187928ab293d8ec0029",
+      "bytes": 25460
+    },
+    {
+      "path_from_simulation_root": "작업지시서/stereo_calibration_39run_package_v1_2/04_run_manifest.json",
+      "sha256": "499621b6741b487b9ef01b0359df3f2075cd10fef1afa7fd3d25668bdc330e92",
+      "bytes": 19332
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/model_manifest.json",
+      "sha256": "4ecd401f7ace14c97a8b12dcc8cc3a340b43df247b367cac2a597c8e8e1a4f8b",
+      "bytes": 758
+    }
+  ],
+  "reference_backup_archive_sha256": "0c28232ea26b9b9661a9551f587ae8beed8593c7b4a58d322d4e28717ad0677e",
+  "baseline_xlsx_sha256": "e45ae88dfdb02bbb07ea134a02f07aed4f412529c193f356d16507b7a872b580"
+}

@@ -156,6 +156,58 @@ def test_block_loss_keeps_large_sensor_errors_quadratic_and_images_huber():
     assert rho[1, 1] < 1
 
 
+def test_squared_image_loss_is_linear_for_outer_cost_and_inner_weights():
+    from campaigns.stereo_v1_1.calibration_solver import (
+        _image_squared_prior_quadratic_loss, _image_weights,
+    )
+    residual = np.array([0.5, 4.0, 4.0, 10.0])
+    rho = _image_squared_prior_quadratic_loss(2)(residual ** 2)
+    np.testing.assert_allclose(rho[0], residual ** 2)
+    np.testing.assert_allclose(rho[1], np.ones(4))
+    np.testing.assert_allclose(rho[2], np.zeros(4))
+    np.testing.assert_allclose(_image_weights(residual, "squared"), np.ones(4))
+
+
+def test_default_image_loss_matches_explicit_huber_output_exactly():
+    sensor, trial, pairs, rtk = _fixture()
+    common = dict(
+        method="B_rtk_joint", attitude_variant="RPY_IMU",
+        sensor_observations=sensor, trial_config=trial,
+        image_pairs=pairs, intrinsics=INTRINSICS,
+        drone_rtk_observations=rtk,
+    )
+    default = solve_calibration(**common)
+    explicit = solve_calibration(**common, image_loss="huber")
+    assert default == explicit
+    assert default["optimizer_policy"]["loss"] == "Huber"
+
+
+def test_solve_calibration_records_squared_image_loss_without_changing_sensor_priors():
+    sensor, trial, pairs, rtk = _fixture()
+    result = solve_calibration(
+        method="B_rtk_joint", attitude_variant="RPY_IMU",
+        sensor_observations=sensor, trial_config=trial,
+        image_pairs=pairs, intrinsics=INTRINSICS,
+        drone_rtk_observations=rtk, image_loss="squared",
+    )
+    assert result["convergence_status"] == "CONVERGED"
+    assert result["optimizer_policy"]["loss"] == "squared"
+    assert result["optimizer_policy"]["loss_scope"] == "image residuals only"
+    assert result["optimizer_policy"]["imu_prior_loss"].startswith("quadratic")
+    assert result["optimizer_policy"]["drone_rtk_loss"].startswith("B: quadratic")
+
+
+def test_solve_calibration_rejects_unknown_image_loss():
+    sensor, trial, pairs, rtk = _fixture()
+    with pytest.raises(ValueError, match="unsupported image loss"):
+        solve_calibration(
+            method="B_rtk_joint", attitude_variant="RPY_IMU",
+            sensor_observations=sensor, trial_config=trial,
+            image_pairs=pairs, intrinsics=INTRINSICS,
+            drone_rtk_observations=rtk, image_loss="cauchy",
+        )
+
+
 def test_gaussian_rtk_inner_normal_terms_match_outer_quadratic_loss():
     from campaigns.stereo_v1_1.calibration_solver import (
         _gaussian_rtk_normal_terms, _image_huber_prior_quadratic_loss, HUBER_F_SCALE)

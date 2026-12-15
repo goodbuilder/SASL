@@ -22,6 +22,9 @@ FROZEN_FILES = (
     "03_experiment_spec.json", "04_run_manifest.json",
     "05_generate_reference.py", "provenance.json",
 )
+COMPLETE_STATUSES = frozenset({"VALID", "VALID_WITH_WARNINGS", "RAW_DATA_READY"})
+TECHNICAL_FAILURE_STATUSES = frozenset({"INFRASTRUCTURE_FAILED", "RAW_DATA_INCOMPLETE"})
+
 REVALIDATABLE_QC_REGRESSION_ERRORS = frozenset({
     "workbook_run_manifest_vehicle_model_id_mismatch",
     "workbook_run_manifest_vehicle_reference_link_mismatch",
@@ -148,11 +151,34 @@ def _refresh_counts(output_root: Path, status: dict) -> None:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
     valid = counts.get("VALID", 0) + counts.get("VALID_WITH_WARNINGS", 0)
     status["valid_run_count"] = valid
+    if any(row.get("collection_contract") for row in status["run_slots"]):
+        status["raw_data_ready_count"] = counts.get("RAW_DATA_READY", 0)
     summary = _load(output_root / "qc_summary.json")
     summary["status_counts"] = counts
     summary["valid_run_count"] = valid
+    if "raw_data_ready_count" in status:
+        summary["raw_data_ready_count"] = status["raw_data_ready_count"]
+    if "raw_data_ready_count" in status:
+        raw_rows = [row for row in status["run_slots"] if row.get("collection_contract")]
+        details = {
+            "science_completed_count": sum(row.get("flight_status") == "science_completed" for row in raw_rows),
+            "failed_science_prefix_count": sum(row.get("science_scope") == "recorded_science_prefix"
+                                               for row in raw_rows),
+            "unexecuted_count": sum(not row.get("attempts") for row in raw_rows),
+        }
+        groups = {}
+        for row in raw_rows:
+            fingerprint = row.get("raw_content_fingerprint")
+            if row.get("status") == "RAW_DATA_READY" and fingerprint:
+                groups.setdefault(fingerprint, []).append(row["run_id"])
+        details["raw_duplicate_groups"] = [runs for _, runs in sorted(groups.items()) if len(runs) > 1]
+        details["raw_duplicate_warning"] = bool(details["raw_duplicate_groups"])
+        # A content fingerprint diagnoses duplicates; it never proves independence.
+        details["independent_repetition_verified"] = False
+        status.update(details)
+        summary.update(details)
     summary["technical_failure_count"] = sum(
-        attempt["status"] == "INFRASTRUCTURE_FAILED"
+        attempt["status"] in TECHNICAL_FAILURE_STATUSES
         for row in status["run_slots"] for attempt in row["attempts"]
     )
     _atomic_json(output_root / "qc_summary.json", summary)
@@ -177,8 +203,8 @@ def authorize_reviewed_retry(output_root: Path, run_id: str, *, user_instruction
     row = _slot(status, run_id)
     if not user_instruction.strip() or not evidence_paths:
         raise ValueError("explicit user instruction and review evidence required")
-    if row["status"] != "INFRASTRUCTURE_FAILED" or len(row["attempts"]) < 2 or not all(
-            item["status"] == "INFRASTRUCTURE_FAILED" for item in row["attempts"][-2:]):
+    if row["status"] not in TECHNICAL_FAILURE_STATUSES or len(row["attempts"]) < 2 or not all(
+            item["status"] in TECHNICAL_FAILURE_STATUSES for item in row["attempts"][-2:]):
         raise ValueError("reviewed retry only applies to two consecutive technical failures")
     next_id = f"a{len(row['attempts']) + 1:02d}"
     authorizations = row.setdefault("reviewed_retry_authorizations", [])
@@ -206,7 +232,7 @@ def begin_attempt(output_root: Path, run_id: str) -> tuple[dict, Path]:
     status = _load(output_root / "run_status.json")
     actual = _load(output_root / "manifest_actual.json")
     row = _slot(status, run_id)
-    if row["status"] in ("VALID", "VALID_WITH_WARNINGS"):
+    if row["status"] in COMPLETE_STATUSES:
         raise ValueError("first valid attempt already exists; performance rerun is forbidden")
     if row["status"] == "RUNNING":
         raise ValueError("previous attempt remains RUNNING; reconcile before resume")
@@ -214,7 +240,7 @@ def begin_attempt(output_root: Path, run_id: str) -> tuple[dict, Path]:
         raise ValueError("protocol deviation requires a documented revision before retry")
     retry_authorization = None
     if len(row["attempts"]) >= 2 and all(
-        attempt["status"] == "INFRASTRUCTURE_FAILED"
+        attempt["status"] in TECHNICAL_FAILURE_STATUSES
         for attempt in row["attempts"][-2:]
     ):
         expected_id = f"a{len(row['attempts']) + 1:02d}"
@@ -275,8 +301,11 @@ def finish_attempt(output_root: Path, run_id: str, attempt_id: str,
     if qc_report.get("run_id") != run_id or qc_report.get("attempt_id") != attempt_id:
         raise ValueError("QC identity differs from active attempt")
     result = str(qc_report.get("status"))
-    if result not in ("VALID", "VALID_WITH_WARNINGS", "INFRASTRUCTURE_FAILED", "PROTOCOL_DEVIATION"):
+    if result not in COMPLETE_STATUSES | TECHNICAL_FAILURE_STATUSES | {"PROTOCOL_DEVIATION"}:
         raise ValueError("QC returned an unsupported attempt state")
+    raw_collection = (row.get("collection_contract") or {}).get("pipeline_mode") == "raw_only"
+    if result.startswith("RAW_DATA_") != raw_collection:
+        raise ValueError("QC result pipeline differs from the frozen run collection contract")
     failure = ",".join(qc_report.get("infrastructure_errors", ()) or qc_report.get("protocol_errors", ())) or None
     if failure is None and qc_report.get("evidence", {}).get("controller_status") != "science_completed":
         failure = qc_report.get("evidence", {}).get("controller_failure_reason") or None
@@ -284,10 +313,20 @@ def finish_attempt(output_root: Path, run_id: str, attempt_id: str,
         if record["run_id"] != run_id or record["attempt_id"] != attempt_id:
             raise ValueError("manifest_actual and run_status disagree on active attempt")
         record["status"] = result
+        if raw_collection:
+            record["collection_status"] = result
+            record["flight_status"] = qc_report.get("flight_status")
+            record["science_scope"] = (qc_report.get("evidence", {}).get("science_window") or {}).get("scope")
+            record["raw_content_fingerprint"] = qc_report.get("evidence", {}).get("raw_content_fingerprint")
         record["failure_reason"] = failure
         record["seed_effective"] = seed_effective
         record["completed_utc_ns"] = time.time_ns()
     row["status"] = result
+    if raw_collection:
+        row["collection_status"] = result
+        row["flight_status"] = qc_report.get("flight_status")
+        row["science_scope"] = (qc_report.get("evidence", {}).get("science_window") or {}).get("scope")
+        row["raw_content_fingerprint"] = qc_report.get("evidence", {}).get("raw_content_fingerprint")
     row["failure_reason"] = failure
     row["seed_effective"] = seed_effective
     _atomic_json(output_root / "manifest_actual.json", actual)

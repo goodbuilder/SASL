@@ -35,10 +35,10 @@ R_ENU_FROM_NED: Matrix3 = (
 WORLD_FRAME = "gazebo_world_enu"
 BASELINE_CENTER_FRD_FRAME = "baseline_center_frd"
 VEHICLE_REFERENCE_LINK = "vehicle_reference_link"
-# Default x500_15m contract; model-specific consumers use the helpers below.
-VEHICLE_REFERENCE_DEFINITION = "project_defined_vehicle_reference_at_visual_height_midpoint_v1"
+# Both supported vehicle models use the base_link origin as their reference.
+VEHICLE_REFERENCE_DEFINITION = "project_defined_vehicle_reference_at_base_link_origin"
 SOURCE_GAZEBO_ENTITY = "base_link"
-REFERENCE_OFFSET_PARENT_M: Vector3 = (0.0, 0.0, -2.297088218875)
+REFERENCE_OFFSET_PARENT_M: Vector3 = (0.0, 0.0, 0.0)
 REFERENCE_OFFSET_PARENT_RPY_RAD: Vector3 = (0.0, 0.0, 0.0)
 
 
@@ -51,14 +51,10 @@ def vehicle_reference_definition(model_name: str) -> str:
 def vehicle_reference_offset_parent_m(model_name: str) -> Vector3:
     """Reference translation in base_link FLU [forward,left,up], metres.
 
-    x500_2m visual Z bounds: [-1.0265138481, 0.3083] m, including
-    scaled landing mesh and rotor hubs. x500_15m bounds are
-    [-6.19487643775, 1.6007] m. Keep X/Y and orientation unchanged.
-    This is a fixed body-attached point, not an in-flight world AABB center.
+    The semantic reference coincides with the base_link origin for both
+    supported models, independently of their visual geometry and attitude.
     """
     vehicle_reference_definition(model_name)  # Reject unregistered contracts.
-    if model_name == "x500_2m":
-        return (0.0, 0.0, -0.35910692405)
     return REFERENCE_OFFSET_PARENT_M
 
 

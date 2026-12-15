@@ -214,6 +214,7 @@ def _validate_published_v2_generation(
         "pixhawk_timeline",
         "gnss_base_timeline",
         "geometry_comparison",
+        *(("solver_results",) if "solver_runs" in artifact_details else ()),
     ):
         declared = artifact_details.get(artifact_key)
         if not isinstance(declared, Mapping):

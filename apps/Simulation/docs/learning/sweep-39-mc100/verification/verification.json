@@ -1,0 +1,63 @@
+{
+  "status": "PASS",
+  "computation": [
+    "hand result vs frozen triangulation, default 400m",
+    "seven input distances 300-600m cross-checked in Python and JavaScript",
+    "frozen A/YAW_ONLY 24-point fixture recovered zero headings",
+    "campaign and sensitivity matrix arithmetic"
+  ],
+  "presentation": {
+    "figures": "six-figure contact sheet inspected; figures 3 and 6 inspected again after overlap repair",
+    "browser": "isolated headless Firefox",
+    "desktop_width_px": 1320,
+    "mobile_width_px": 360,
+    "interaction_checks": "range updates values and marks; reset; disclosures; no page overflow; SVG labels fit; six illustrations load",
+    "screenshots_visually_inspected": [
+      "desktop-qa.png",
+      "mobile-qa.png",
+      "math-render.png"
+    ]
+  },
+  "original_sources_unchanged": true,
+  "html_title": "39회 sweep — 그림으로 따라가는 교정 실험",
+  "scope": "educational artifact; no new flight or full campaign reanalysis",
+  "dependencies": {
+    "numpy": "1.26.4",
+    "scipy": "1.8.0",
+    "matplotlib": "3.10.8"
+  },
+  "environment_notes": [
+    "system SciPy warns about NumPy version range; known-answer fixture and all seven triangulations passed",
+    "Axes3D unavailable; every figure is 2D"
+  ],
+  "files_sha256": {
+    "index.html": "04a8c8ea071a8086c5015c12854a544f0d82e35c4c483fa942a0ce4454934c67",
+    "lesson.js": "f5cce44d394ef5d2b0464255a1887df491c47bb7d78a803c577620687ce8976f",
+    "lesson-math.js": "8c05581582e692fd73db190da65959a90821a5e87ebde9ac8c28064eb163c198",
+    "lesson-data.js": "d40daccc8d8bbd66387f4edcd6ab99be267bfeead0fd554138ec3962c0b2a4ea",
+    "build_lesson.py": "4ed3bb6b46ea0dc035f32efed9f080586274cf1b4f164b0503c6cc7f4e2fc06c",
+    "example-evidence.json": "a0ab7f94d0eb6bb9f5f7de43513123f115f1525914f66496bb03170ab317d4c1",
+    "figures/01-flight-design.png": "68bd3ebd612ffea2d21ab656bd94226e6201a7aa3a5d1c3d5e6f930670a7af9e",
+    "figures/02-stereo-geometry.png": "f1fcb5aeccbfcfd5bd9f81bf7772bf559bf1937dbf71a0798df12c9abec70411",
+    "figures/03-calibration-methods.png": "2c7fd72567009c490748e3374bb7b46179ec5f0a94211568a0b536e71f9b3468",
+    "figures/04-monte-carlo.png": "83d946633052a643ebd6b38fce3b233746f326c300c7eb74565f2dbe37ea7008",
+    "figures/05-freeze-and-evaluate.png": "cd32e7ecfb22788f92e4d0a1ced8b310ab41a8ba60bdcac846cf47bf6822a796",
+    "figures/06-sensitivity-and-outcomes.png": "152285be243cadcb27af2e8e0046788336787619bde063edb00655185a67945d",
+    "figures/01-flight-design.svg": "b5a9c22aa0e2f94e2a9d2554f5d61715a4e032ad596b5f2ef9073d3a88e8af58",
+    "figures/02-stereo-geometry.svg": "7a33670b8f3396be966590dfb3c26ac279f0072131fead20de95973fb05de850",
+    "figures/03-calibration-methods.svg": "424b2ebdfa665a1ab1bb3deb39a53ff02c6e7d6c5ee7e483a6e69ddef6211c9a",
+    "figures/04-monte-carlo.svg": "da66f7dd949e7836411082faeb742b8efad51d7efeec2e27e71cafbbf4039f02",
+    "figures/05-freeze-and-evaluate.svg": "f2edc41c75bad27f859dd0423d8382d02a01be833608b103a6bddfd8ec6204f6",
+    "figures/06-sensitivity-and-outcomes.svg": "9126c1192493b5ff1ace746c58abb2a6bcb6d498c2095a37c6d0a9e2c49ea827"
+  },
+  "opening": {
+    "requested_artifact": "index.html",
+    "method": "local Firefox launcher",
+    "visible_user_window_inspected": false,
+    "limitation": "connected computer-use inventory exposed no browsers; rendering and interaction verified in isolated headless Firefox"
+  },
+  "git_status": {
+    "verified": false,
+    "reason": "worktree metadata path is unavailable in this workspace; no commit performed"
+  }
+}

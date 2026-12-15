@@ -300,6 +300,7 @@ class DualPixhawkMavlinkSubscriber(QtCore.QObject):
         self._radio_stream_policies = {side: RadioStreamPolicy() for side in self.urls}
         self._radio_rtcm_healthy = {side: True for side in self.urls}
         self._radio_status: dict[str, RadioStatusState] = {}
+        self._drone_global_position = None
         self.custom_watches = list(custom_watches)
         self._heartbeat_logged: set[str] = set()
         self._unrecognized_debug_vect_names: set[str] = set()
@@ -413,7 +414,23 @@ class DualPixhawkMavlinkSubscriber(QtCore.QObject):
     def stop(self, camera: str | None = None) -> None:
         return self._transport.stop(camera)
 
+    def drone_global_position(self):
+        """Latest verified Drone GLOBAL_POSITION_INT (WGS84 degrees, MSL m)."""
+        row = self._drone_global_position
+        if row is None or "drone" not in self.connections:
+            return None
+        health = self.mavlink_health_snapshot("drone")
+        if not health.listener_open or not health.identity_verified:
+            return None
+        if row["mavlink_source_system"] != health.expected_system_id:
+            return None
+        if health.listener_opened_monotonic_s is None or row["sample_app_timestamp_s"] < health.listener_opened_monotonic_s:
+            return None
+        return dict(row)
+
     def _reset_link_source_state(self, side: str) -> None:
+        if side == "drone":
+            self._drone_global_position = None
         self._heartbeat_logged.discard(side)
         self._mavlink_stream_requests_sent.discard(side)
         self._mavlink_stream_request_attempts.pop(side, None)
@@ -900,6 +917,9 @@ class DualPixhawkMavlinkSubscriber(QtCore.QObject):
             provenance=provenance,
         )
         if optional_row is not None:
+            if (camera == "drone" and message_type == "GLOBAL_POSITION_INT"
+                    and optional_row.get("mavlink_source_system") == self.expected_system_ids.get("drone")):
+                self._drone_global_position = dict(optional_row)
             self.optional_timeline_changed.emit(camera, optional_row)
         if message_type == "RADIO_STATUS":
             self._radio_status[camera] = RadioStatusState(

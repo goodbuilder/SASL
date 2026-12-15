@@ -175,3 +175,87 @@ def test_real_recovery_click_keeps_gui_live_and_persists_old_run_evidence(tmp_pa
     failed = next(value for value in results if value["method_id"] == COMPARISON)
     assert failed["status"] == "FAILED"
     assert "operator_restart" in failed["reasons"][0]
+
+
+def stalled_solver_worker(method_id, _parent, inputs, outputs):
+    """A v2 worker fixture with one stalled variant and a queued healthy sibling."""
+    from Workstation.workstation_core.method_evaluation import MethodEvaluationRequest, evaluate_method_request
+    while True:
+        payload = inputs.get()
+        if payload is None:
+            return
+        request = MethodEvaluationRequest.from_mapping(payload)
+        started = time.monotonic_ns()
+        outputs.put(dict(kind="started", method_id=method_id, pair_id=request.pair_id,
+            request_generation=request.request_generation, solver_run_id=request.solver_run_id,
+            solver_config_id=request.solver_config_id, worker_started_monotonic_ns=started))
+        if request.solver_id == "stalled":
+            while True:
+                time.sleep(.01)
+        outputs.put({"kind": "outcome", "outcome": evaluate_method_request(
+            request, worker_started_monotonic_ns=started).to_record()})
+
+
+def test_solver_recovery_click_reaches_real_actor_and_rejects_stale_sibling_identity():
+    from Workstation.workstation_core.method_evaluation import (
+        MethodEvaluationRequest, METHOD_EVALUATION_REQUEST_SCHEMA_V2,
+    )
+    from Workstation.workstation_core.method_evaluation_workers import MethodEvaluationCoordinator
+    method = "horizon_hybrid"
+    requests = tuple(MethodEvaluationRequest(
+        measurement_id="solver-recovery", pair_id="same-pair", pair_sequence=1,
+        snapshot_sha256="a" * 64, request_generation=1, method_id=method,
+        method_instance_id=f"pose:{solver}", blocked_reasons=("test inputs unavailable",),
+        schema=METHOD_EVALUATION_REQUEST_SCHEMA_V2, solver_id=solver,
+        solver_config_id=f"config:{solver}", solver_run_id=f"run:{solver}",
+        observation_set_id="observations",
+    ) for solver in ("stalled", "healthy"))
+    observed, bundles = [], []
+    registry = SimpleNamespace(record_for=lambda _: None, route_outcome=observed.append)
+    panel = SimpleNamespace(measurement_registry=lambda: registry, _log=lambda _: None)
+    controller = MeasurementViewController(panel)
+    panel._measurement_view_controller_owner = controller
+    coordinator = MethodEvaluationCoordinator(process_target=stalled_solver_worker)
+    controller._method_evaluation_coordinator = coordinator
+    controller._commit_method_evaluation_bundle = bundles.append
+    backend = StandalonePanelBackend(panel)
+    pane = MethodWorkerRecoveryPane(backend.measurement_worker_snapshot, backend.restart_measurement_method_worker)
+    pane.method_combo.setCurrentIndex(pane.method_combo.findData(method))
+    pane.resize(900, 100)
+    pane.show()
+
+    def until(predicate):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            QtWidgets.QApplication.processEvents()
+            controller._poll_method_evaluations()
+            pane.refresh()
+            if predicate():
+                return
+            time.sleep(.005)
+        raise AssertionError("solver recovery UI/actor postcondition not observed")
+
+    try:
+        coordinator.submit(requests)
+        until(lambda: pane._selected_row.get("state") == "RUNNING")
+        generation = pane._selected_row["worker_generation"]
+        assert pane._selected_row["solver_run_id"] == "run:stalled"
+        # All legacy identity fields still match. Only the solver run is stale.
+        pane._selected_row["solver_run_id"] = "run:healthy"
+        pane.restart_button.click()
+        assert "재시작 거부" in pane.feedback_label.toolTip()
+        assert next(row for row in coordinator.status_snapshot()["workers"]
+                    if row["method_id"] == method)["worker_generation"] == generation
+        pane.refresh()
+        pane.restart_button.click()
+        until(lambda: pane._selected_row.get("last_restart", {}).get("status") == "RESTARTED")
+        until(lambda: len(bundles) == 1)
+        outcomes = bundles[0].outcomes_for(method)
+        assert [(row.solver_id, row.status) for row in outcomes] == [
+            ("stalled", "FAILED"), ("healthy", "BLOCKED")]
+        assert {row.solver_run_id for row in observed} == {"run:stalled", "run:healthy"}
+        assert not coordinator.pending_jobs()
+    finally:
+        pane.close()
+        coordinator.close()
+        assert coordinator.wait_closed(20)

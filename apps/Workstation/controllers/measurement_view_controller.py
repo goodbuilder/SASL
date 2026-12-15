@@ -25,6 +25,7 @@ from Workstation.measurement.presentation import MeasurementPresentationService
 MEASUREMENT_VIEW_CONTROLLER_METHODS = [
     "workstation_measurement_methods_snapshot",
     "select_workstation_measurement_method",
+    "select_workstation_measurement_solver",
     "configure_workstation_measurement_method_fill",
     "_measurement_method_statuses",
     "_select_measurement_method_for_attempt",
@@ -209,6 +210,9 @@ class MeasurementViewController:
     )
     workstation_measurement_methods_snapshot = service_method(
         "methods", "workstation_measurement_methods_snapshot", MethodSelectionService
+    )
+    select_workstation_measurement_solver = service_method(
+        "methods", "select_workstation_measurement_solver", MethodSelectionService
     )
     select_workstation_measurement_method = service_method(
         "methods", "select_workstation_measurement_method", MethodSelectionService

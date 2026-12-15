@@ -7,6 +7,8 @@ objects; internal components never receive this pane or a backend proxy.
 
 from __future__ import annotations
 
+import copy
+
 import time as time  # Existing UI clock-injection boundary; shared stdlib module.
 from collections.abc import Mapping
 from typing import Sequence
@@ -48,6 +50,33 @@ class OpticalPosePane(QtWidgets.QWidget):
         self._optical_pose_layout_width_hint = 0
         load_form("optical_pose.ui", self)
         self.solver_buttons = {}
+        self._solver_batch_busy = False
+        self._solver_input_payload = {}
+        self._solver_input_sha256 = ""
+        self._solver_batch_id = ""
+        self._solver_batch_error = ""
+        self._solver_batch_rows = {}
+        self.importSolverInputsButton.clicked.connect(
+            lambda: self.command_requested.emit("alignment.pose.import_solver_inputs", {})
+        )
+        self.solverInputStatus.setMinimumWidth(0)
+        self.solverInputStatus.setFixedHeight(self.fontMetrics().height() + 8)
+        self.solverInputStatus.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self.solveAllSolversButton.clicked.connect(
+            lambda: self.command_requested.emit("alignment.pose.solve_all", self.command_payload("alignment.pose.solve_all"))
+        )
+        self.cancelSolverBatchButton.clicked.connect(
+            lambda: self.command_requested.emit("alignment.pose.cancel_solve_batch", {})
+        )
+        self.solverBatchStatus.setObjectName("statusStrip")
+        self.solverBatchStatus.setFixedHeight(self.fontMetrics().height() + 8)
+        self.solverBatchStatus.setMinimumWidth(0)
+        self.solverBatchStatus.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self.solverBatchResults.verticalHeader().hide()
+        self.solverBatchResults.setWordWrap(False)
+        for column, width in enumerate((180, 180, 130, 120, 350)):
+            self.solverBatchResults.setColumnWidth(column, width)
+        self.solverBatchResults.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
 
         def make_solver_button(command_id, label):
             button = QtWidgets.QPushButton(label)
@@ -75,10 +104,16 @@ class OpticalPosePane(QtWidgets.QWidget):
         from Workstation.controllers.alignment_rt_controller import LIVE_RT_METHODS
 
         self.live_reference = LiveRelativePose(LIVE_RT_METHODS, self)
+        self.live_reference.placement_restored.connect(
+            lambda: self._handle_method_tab_changed(self.method_tabs.currentIndex())
+        )
         for component in (self.annotations, self.suggestions, self.candidates):
             component.command_requested.connect(self.command_requested.emit)
         for component in (self.suggestions, self.candidates, self.observations, self.methods):
             component.information_changed.connect(self._refresh_method_information)
+        self.methods.command_requested.connect(
+            lambda command, values: self.command_requested.emit(command, dict(self.command_payload(command), **values))
+        )
         self.methods.mountain_lines_changed.connect(self.annotations._set_mountain_auto_lines_hidden)
         self.annotations._set_mountain_auto_lines_hidden(True)
         for slot, component in (
@@ -103,6 +138,94 @@ class OpticalPosePane(QtWidgets.QWidget):
         self.methods.method_tabs.currentChanged.connect(self._handle_method_tab_changed)
         self._handle_method_tab_changed(self.methods.method_tabs.currentIndex())
 
+    def set_solver_input_payload(self, values: Mapping[str, object], sha256: str, filename: str = "") -> None:
+        allowed = {
+            "correspondences", "drone_yaw", "drone_rtk_multiview", "checkerboard_observations",
+            "sensor_pose_windows", "horizon_model", "camera_height_above_reference_surface_m",
+        }
+        admitted = {key: copy.deepcopy(value) for key, value in values.items() if key in allowed}
+        if not admitted:
+            raise ValueError("지원하는 Solver 입력 필드가 없습니다")
+        self._solver_input_payload = admitted
+        self._solver_input_sha256 = str(sha256)
+        label = "입력 JSON: " + (str(filename) or "가져온 관측") + " · SHA256 " + str(sha256)[:12]
+        self.solverInputStatus.setText(label)
+        self.solverInputStatus.setToolTip("SHA256 " + str(sha256) + " · 세션 입력 값으로 보관하며 외부 파일 경로를 저장하지 않습니다.")
+
+    def set_solver_batch_busy(self, busy: bool, batch_id: str = "") -> None:
+        self._solver_batch_busy = bool(busy)
+        if batch_id and batch_id != self._solver_batch_id:
+            self._solver_batch_id = str(batch_id)
+            self._solver_batch_error = ""
+            self._solver_batch_rows.clear()
+            self.solverBatchResults.setRowCount(0)
+        self.solveAllSolversButton.setEnabled(not busy)
+        self.importSolverInputsButton.setEnabled(not busy)
+        self.cancelSolverBatchButton.setEnabled(bool(busy))
+        self._refresh_solver_batch_summary()
+
+    def set_solver_batch_error(self, message: str) -> None:
+        self._solver_batch_error = str(message)
+        self._refresh_solver_batch_summary()
+
+    def set_solver_run_records(self, records: object) -> None:
+        if not isinstance(records, (list, tuple)):
+            return
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            batch_id = str(record.get("batch_id") or "")
+            if self._solver_batch_id and batch_id != self._solver_batch_id:
+                continue
+            run_id = str(record.get("solver_run_id") or "")
+            if not run_id:
+                continue
+            self._solver_batch_rows[run_id] = dict(record)
+        self._refresh_solver_batch_table()
+        self._refresh_solver_batch_summary()
+
+    def _refresh_solver_batch_table(self) -> None:
+        table = self.solverBatchResults
+        horizontal = table.horizontalScrollBar().value()
+        vertical = table.verticalScrollBar().value()
+        current = table.currentItem()
+        selected_id = current.data(QtCore.Qt.UserRole) if current is not None else None
+        records = list(self._solver_batch_rows.items())
+        table.setRowCount(len(records))
+        for row, (run_id, record) in enumerate(records):
+            duration = record.get("duration_ms", record.get("execution_ms"))
+            values = (record.get("method_id", ""), record.get("solver_id", ""),
+                      record.get("status", ""), f"{duration:.3f}" if isinstance(duration, (int, float)) else "—",
+                      record.get("reason") or "; ".join(str(v) for v in record.get("reasons", ())))
+            for column, value in enumerate(values):
+                item = table.item(row, column)
+                if item is None:
+                    item = QtWidgets.QTableWidgetItem()
+                    table.setItem(row, column, item)
+                item.setText(str(value))
+                item.setToolTip(str(value))
+                item.setData(QtCore.Qt.UserRole, run_id)
+            if run_id == selected_id:
+                table.setCurrentCell(row, max(0, table.currentColumn()))
+        table.horizontalScrollBar().setValue(horizontal)
+        table.verticalScrollBar().setValue(vertical)
+
+    def _refresh_solver_batch_summary(self) -> None:
+        counts = {}
+        for record in self._solver_batch_rows.values():
+            status = str(record.get("status") or "UNKNOWN")
+            counts[status] = counts.get(status, 0) + 1
+        total = sum(counts.values())
+        pending = sum(counts.get(status, 0) for status in ("WAITING", "PENDING", "QUEUED", "RUNNING"))
+        terminal = total - pending
+        summary = (f"완료 {terminal}/{total} · " if total else "") + " · ".join(f"{key} {value}" for key, value in counts.items())
+        state = "계산 중" if self._solver_batch_busy else "완료" if counts else "계산 대기"
+        text = state + (" · " + summary if summary else "")
+        if self._solver_batch_error:
+            text += " · 오류: " + self._solver_batch_error
+        self.solverBatchStatus.setText(text)
+        self.solverBatchStatus.setToolTip(text + (" · batch=" + self._solver_batch_id if self._solver_batch_id else ""))
+
     def _refresh_method_information(self):
         observation_count, samples = self.observations.information_snapshot()
         self.methods.refresh_information(
@@ -120,15 +243,14 @@ class OpticalPosePane(QtWidgets.QWidget):
                 parent = parent.parentWidget()
             self._baseline_saved_scroll = parent.verticalScrollBar().value() if parent is not None else 0
         self._baseline_setup_visible = setup
-        # Keep the installation tables in their existing first viewport. The
-        # live transform readout follows the setup page, and precedes solver
-        # review on the other tabs.
+        self.live_reference.set_setup_mode(setup)
+        # Keep comparison below all inputs, methods and candidate review,
+        # including after returning from its expanded window.
         root_layout = self.layout()
-        root_layout.removeWidget(self.live_rt_group)
-        if setup:
+        if not self.live_reference.is_expanded:
+            root_layout.removeWidget(self.live_rt_group)
             root_layout.addWidget(self.live_rt_group)
-        else:
-            root_layout.insertWidget(root_layout.indexOf(self.method_review_splitter), self.live_rt_group)
+        self.solverBatchGroup.setVisible(not setup)
         self.readiness_group.setVisible(not setup)
         self.preview_group.setVisible(not setup)
         self.candidate_review_widget.setVisible(not setup)
@@ -224,6 +346,24 @@ class OpticalPosePane(QtWidgets.QWidget):
                 "numeric GNSS baseline; no GeoTIFF or terrain height"
             ),
         }
+        payload.update(copy.deepcopy(self._solver_input_payload))
+        if self._solver_input_sha256:
+            payload["solver_input_sha256"] = self._solver_input_sha256
+        method_id = {
+            "alignment.pose.solve_horizon": "horizon_hybrid",
+            "alignment.pose.solve_gnss_mountain": "mountain_gnss",
+            "alignment.pose.solve_cloud_rotation": "cloud_gnss",
+            "alignment.pose.solve_terrain": "terrain_pnp",
+            "alignment.pose.solve_drone_yaw": "drone_rtk_rotation_hybrid",
+            "alignment.pose.solve_drone_rtk_multiview": "drone_rtk_multiview",
+            "alignment.pose.solve_combined": "combined_hybrid",
+        }.get(command_id)
+        if method_id and self.methods.solver_lists[method_id].count():
+            payload.update(self.methods.solver_payload(method_id))
+        if command_id == "alignment.pose.solve_all":
+            payload["solver_overrides"] = self.methods.all_solver_overrides()
+            payload["candidate_ids"] = list(self.combine_candidate_ids())
+            payload["candidate_dofs"] = self.combine_candidate_dofs()
         if command_id == "alignment.pose.solve_combined":
             payload["candidate_ids"] = list(self.combine_candidate_ids())
             payload["candidate_dofs"] = self.combine_candidate_dofs()
@@ -241,6 +381,8 @@ class OpticalPosePane(QtWidgets.QWidget):
         return payload
 
     def apply_snapshot(self, snapshot: Mapping[str, object]) -> None:
+        self.set_solver_run_records(snapshot.get("solver_runs"))
+        self.methods.set_solver_catalog(snapshot.get("solver_catalog"))
         readiness = snapshot.get("readiness")
         if isinstance(readiness, Mapping):
             self.set_readiness(readiness)

@@ -54,6 +54,9 @@ _CAMERA_INTEGRITY_TERMINAL_MARKERS = (
 )
 
 CAMERA_STREAM_LIFECYCLE_METHODS = [
+    "acquire_calibration_detection",
+    "release_calibration_detection",
+    "calibration_detection_snapshot",
     "toggle_camera_connection",
     "toggle_yolo_detection",
     "connect_cameras",
@@ -91,6 +94,62 @@ from Workstation.camera_runtime.stop import CameraStopPorts, CameraStopRuntime
 class CameraStreamLifecycleController:
     def __init__(self, panel):
         self.panel = panel
+
+    def _calibration_detection_consumer(self):
+        from Workstation.camera_runtime.calibration_detection import CalibrationDetectionConsumer, CalibrationDetectionPorts
+        owner = getattr(self, "_calibration_detection_owner", None)
+        if owner is None:
+            def read_state():
+                panes = tuple(getattr(self.panel, f"{side}_pane", None) for side in ("left", "right"))
+                active = tuple(p is not None and (getattr(p, "worker", None) is not None or getattr(p, "thread", None) is not None) for p in panes)
+                detecting = tuple(bool(getattr(p, "detection_stream_active", False)) for p in panes)
+                stus = getattr(self.panel, "_camera_sync_stus_operation", None)
+                recorder = getattr(self.panel, "_session_recording_active", None)
+                return {
+                    "run_state": self._measurement_run_state(),
+                    "shutdown": bool(getattr(self.panel, "_shutdown_in_progress", False)),
+                    "camera_connected": bool(getattr(self.panel, "camera_connected", False)),
+                    "detection_enabled": bool(getattr(self.panel, "yolo_enabled", False)),
+                    "both_detection_streams": all(active) and all(detecting),
+                    "partial_streams": any(active) and (not all(active) or len(set(detecting)) != 1),
+                    "manual_recording": bool(getattr(self.panel, "_manual_recording_active", False)),
+                    "recording_active": bool(callable(recorder) and recorder()),
+                    "pending_start": (getattr(self.panel, "_pending_camera_start", None) is not None
+                                      or getattr(self.panel, "_camera_start_readiness", None) is not None
+                                      or bool(getattr(self.panel, "_pending_measurement_run_start", False))),
+                    "stus_active": isinstance(stus, Mapping) and bool(stus.get("active")),
+                    "busy_reason": self._camera_busy_reason(),
+                }
+            def stop_owned():
+                self._cancel_pending_camera_start()
+                self._cancel_camera_stop_watchdog()
+                stopped = self._stop_camera_panes(clear_previews=False, wait=False)
+                if not stopped:
+                    self._schedule_camera_stop_watchdog()
+                self._publish_camera_stopped()
+                return bool(stopped)
+            owner = CalibrationDetectionConsumer(CalibrationDetectionPorts(
+                read_state=read_state,
+                start_detection=lambda: self._start_camera_streams(enable_detection=True, switch_to_depth=False),
+                restore_preview=lambda: self._start_camera_streams(enable_detection=False, switch_to_depth=False),
+                stop_owned_streams=stop_owned,
+            ))
+            self._calibration_detection_owner = owner
+        return owner
+
+    def acquire_calibration_detection(self, owner_token: str):
+        return self._calibration_detection_consumer().acquire(owner_token)
+
+    def release_calibration_detection(self, owner_token: str):
+        return self._calibration_detection_consumer().release(owner_token)
+
+    def calibration_detection_snapshot(self):
+        return self._calibration_detection_consumer().snapshot()
+
+    def _calibration_camera_external_intent(self, action: str) -> None:
+        owner = getattr(self, "_calibration_detection_owner", None)
+        if owner is not None:
+            owner.external_intent(action)
 
     def _finalization_owner(self):
         application = getattr(self.panel, "application", None)
@@ -330,6 +389,7 @@ class CameraStreamLifecycleController:
         return owner
 
     def toggle_camera_connection(self, *_qt_signal_args: object) -> None:
+        self._calibration_camera_external_intent("toggle_camera_connection")
         if (
             self.panel.camera_connected
             or self.panel._pending_camera_start is not None
@@ -360,6 +420,7 @@ class CameraStreamLifecycleController:
         return owner
 
     def toggle_yolo_detection(self) -> bool | None:
+        self._calibration_camera_external_intent("toggle_yolo_detection")
         run_state = self._measurement_run_state()
         if run_state == "QUEUED":
             self.panel._log("[YOLO] 측정 시작 요청이 이미 대기 중입니다.")
@@ -371,6 +432,7 @@ class CameraStreamLifecycleController:
         return None
 
     def connect_cameras(self) -> None:
+        self._calibration_camera_external_intent("connect_cameras")
         if self.panel.auto_wiris_connect_pending:
             self.panel._cancel_auto_wiris_connect_retry()
         self.panel._start_camera_streams(enable_detection=False, switch_to_depth=False)
@@ -684,6 +746,7 @@ class CameraStreamLifecycleController:
         return True
 
     def start_yolo(self) -> bool | None:
+        self._calibration_camera_external_intent("start_yolo")
         if bool(getattr(self.panel, "_shutdown_in_progress", False)):
             self.panel._log("[YOLO] application shutdown is in progress; Measurement start rejected")
             return False
@@ -750,6 +813,7 @@ class CameraStreamLifecycleController:
         return None
 
     def stop_yolo_detection(self) -> None:
+        self._calibration_camera_external_intent("stop_yolo_detection")
         if (
             self.panel._pending_camera_start is not None
             or getattr(self.panel, "_camera_start_readiness", None) is not None
@@ -1070,7 +1134,10 @@ class CameraStreamLifecycleController:
             )
         self.panel._refresh_session_toggle_buttons()
         self.panel._refresh_operation_header()
-        if enable_detection:
+        calibration_owner = getattr(self, "_calibration_detection_owner", None)
+        calibration_only = bool(calibration_owner is not None and calibration_owner.owns_detection_start
+                                and self._measurement_run_state() not in {"STARTING", "RUNNING"})
+        if enable_detection and not calibration_only:
             confirmer = getattr(self.panel, "confirm_measurement_running", None)
             if callable(confirmer):
                 confirmer(ready_sides)
@@ -1400,6 +1467,7 @@ class CameraStreamLifecycleController:
         self._lifecycle_timer_owner().cancel_stop()
 
     def stop_yolo_streams(self, *, wait: bool = False) -> bool:
+        self._calibration_camera_external_intent("stop_yolo_streams")
         application = getattr(self.panel, "application", None)
         features = getattr(application, "features", {})
         camera_feature = features.get("camera") if isinstance(features, dict) else None
@@ -1633,6 +1701,7 @@ class CameraStreamLifecycleController:
         return owned_fields, all_stopped
 
     def stop_all(self, *, wait: bool = False) -> bool:
+        self._calibration_camera_external_intent("stop_all")
         stop_clock_observer = getattr(self.panel, "_stop_rtcp_clock_observer", None)
         if callable(stop_clock_observer):
             stop_clock_observer()

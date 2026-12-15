@@ -1,0 +1,30 @@
+{
+  "example_only": true,
+  "acceptance_status": "NOT ACCEPTED: generate the complete production manifest with extract_and_manifest.py",
+  "official_archive": "YOLOv5_drone_detection.zip",
+  "mask_threshold": 127,
+  "current_study_excluded": true,
+  "forbidden_training_image_sha256": [],
+  "pairing_evidence": "REPLACE with inspected archive/readme references, camera naming and verified zero-based video-index alignment. This template is not validated source pairing.",
+  "sequence_splits": {
+    "AirSim 1": "train",
+    "AirSim 2": "train",
+    "AirSim 3": "train",
+    "AirSim 4": "train",
+    "AirSim 5": "train",
+    "AirSim 6": "train",
+    "AirSim 7": "val",
+    "AirSim 8": "test",
+    "AirSim 9": "test",
+    "AirSim 10": "test"
+  },
+  "samples": [
+    {
+      "id": "airsim1_cam1_frame0000",
+      "sequence": "AirSim 1",
+      "video": "AirSim 1/cam1i_s.avi",
+      "frame_index0": 0,
+      "instance_masks": ["AirSim 1/mask1/cam1b_s_0.jpeg"]
+    }
+  ]
+}

@@ -48,9 +48,9 @@ def test_separate_raw_files_clock_epoch_and_gt_gap_flag(tmp_path: Path):
     attitude = json.loads((tmp_path / "px4_attitude.jsonl").read_text().splitlines()[0])
     assert gt["position_world_enu_m"] == [2.0, 415.0, 1.0]
     assert gt["quaternion_order"] == "xyzw"
-    assert gt["reference_definition"] == "project_defined_vehicle_reference_at_visual_height_midpoint_v1"
+    assert gt["reference_definition"] == "project_defined_vehicle_reference_at_base_link_origin"
     assert gt["reference_parent_frame"] == "base_link_flu"
-    assert gt["reference_offset_parent_m"] == [0.0, 0.0, -0.35910692405]
+    assert gt["reference_offset_parent_m"] == [0.0, 0.0, 0.0]
     assert local["position_local_ned_m"] == [-3.0, 4.0, -5.0]
     assert local["axis_contract"] == "px4_local_ned:north,east,down"
     assert attitude["quaternion_order"] == "wxyz"

@@ -68,6 +68,7 @@ def compose_measurement(boundary: MeasurementBoundary) -> MeasurementServices:
             settings=boundary.value("settings"),
             _workstation_setting=boundary.value("_workstation_setting"),
             optical=boundary.optical_inputs(),
+            drone_gnss_calibration_profile=boundary.drone_gnss_profile_input(),
             active_intrinsics=boundary.value("active_intrinsics"),
             _active_intrinsics_profile_path=boundary.value(
                 "_active_intrinsics_profile_path"
@@ -92,6 +93,7 @@ def compose_measurement(boundary: MeasurementBoundary) -> MeasurementServices:
             latest_extrinsics=boundary.value("latest_extrinsics"),
         ),
         actions=MethodSelectionActions(
+            _record_solver_selection=lambda **kw: commit.set_record_solver_selection(**kw),
             _configured_time_basis=lambda *a, **kw: capture._configured_time_basis(
                 *a, **kw
             ),
@@ -109,10 +111,6 @@ def compose_measurement(boundary: MeasurementBoundary) -> MeasurementServices:
             ),
             _gnss_readiness_config=lambda *a, **kw: capture._gnss_readiness_config(
                 *a, **kw
-            ),
-            panel__measurement_baseline_yaw_reverse=boundary.optional_action(
-                "_measurement_baseline_yaw_reverse",
-                lambda *a, **kw: methods._measurement_baseline_yaw_reverse(*a, **kw),
             ),
             _baseline_yaw_selection_preview=lambda *a, **kw: geometry._baseline_yaw_selection_preview(
                 *a, **kw
@@ -166,6 +164,8 @@ def compose_measurement(boundary: MeasurementBoundary) -> MeasurementServices:
             ),
         ),
         actions=PairCaptureActions(
+            live_drone_pair_observer=boundary.live_drone_pair_observer(),
+            gcs_observer=boundary.value("_gcs_live_pair_observer"),
             freeze_geometry_inputs=lambda frozen: geometry.freeze_geometry_inputs(
                 frozen
             ),
@@ -203,6 +203,7 @@ def compose_measurement(boundary: MeasurementBoundary) -> MeasurementServices:
                 "checkerboard_extrinsics_profile"
             ),
             optical=boundary.optical_inputs(),
+            drone_gnss_calibration_profile=boundary.drone_gnss_profile_input(),
             _active_optical_pose_profile_hash=boundary.value(
                 "_active_optical_pose_profile_hash"
             ),
@@ -451,7 +452,7 @@ def compose_measurement(boundary: MeasurementBoundary) -> MeasurementServices:
             _selected_baseline_gps_states=boundary.value(
                 "_selected_baseline_gps_states"
             ),
-            latest_rtk_baseline=boundary.value("latest_rtk_baseline"),
+            latest_rtk_baseline=boundary.value("latest_rtk_baseline", writable=True),
             _refresh_p1_body_frd_baseline=boundary.value(
                 "_refresh_p1_body_frd_baseline"
             ),

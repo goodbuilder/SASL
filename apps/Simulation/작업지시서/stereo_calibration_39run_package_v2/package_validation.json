@@ -1,0 +1,15 @@
+{
+  "status": "PACKAGE_STATIC_PASS",
+  "document_version": "2.0",
+  "package_files_checked": 15,
+  "pdf_pages": 8,
+  "run_slots": 39,
+  "primary_result_slots": 18600,
+  "manuscript_subset_slots": 3720,
+  "source_files_checked": 28,
+  "changed_live_sources": [],
+  "runtime_ready": false,
+  "flight_executed": false,
+  "new_calibration_executed": false,
+  "scope": "document and source inspection only; next-session implementation and live verification remain required"
+}

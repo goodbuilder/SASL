@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from dataclasses import replace
 from typing import Any, Mapping, TYPE_CHECKING
 from Workstation.workstation_core.operating_intrinsics import OperatingIntrinsicsProfile
 from Workstation.workstation_core.terrain import TerrainMetadata
@@ -17,7 +18,7 @@ from Workstation.workstation_core.terrain import TerrainMetadata
 if TYPE_CHECKING:
     from Workstation.workstation_core.native_frame_store import NativeFrameArtifact
 from Workstation.workstation_core.optical_pose import CameraPoseNed, OpticalPoseCandidate, PoseDofMask
-from Workstation.workstation_core.pose_solvers import PnpCorrespondences, solve_pnp_ensemble
+from Workstation.workstation_core.pose_solvers import PnpCorrespondences, PnpEnsembleConfig, solve_pnp_ensemble
 from .geometry_values import _mask_observability, _payload_sha256
 from .observations import annotation_points, validate_annotation_identity
 from .policy import _ALL_DOF
@@ -32,12 +33,24 @@ def solve_terrain_candidate(
     correspondence_root: Mapping[str, Any],
     correspondence_file_sha256: str,
     terrain_metadata: TerrainMetadata,
+    pnp_config: PnpEnsembleConfig | None = None,
+    refinement: str | None = None,
+    solver: str | None = None,
 ) -> OpticalPoseCandidate:
     """Solve supplied frozen correspondences; adapter validates GeoTIFF provenance.
 
     The adapter must reject unknown vertical datum before admitting this call.
     No source path is opened here, even when metadata retains provenance.
+    Explicit variant calls select only the requested refinement and require
+    all NED object points in front of the optical RDF camera plus full-rank
+    pose diagnostics. The default retains the legacy advisory ensemble.
     """
+    if pnp_config is not None and not isinstance(pnp_config, PnpEnsembleConfig):
+        raise TypeError("pnp_config must be PnpEnsembleConfig")
+    if refinement not in (None, "NONE", "LM", "VVS"):
+        raise ValueError("refinement must be NONE, LM, VVS, or None")
+    if solver is not None and (pnp_config is None or solver not in pnp_config.methods):
+        raise ValueError("explicit solver must be present in pnp_config.methods")
     solved: dict[str, Any] = {}
     failures: list[str] = []
     for side, camera in (("left", profile.left), ("right", profile.right)):
@@ -63,10 +76,19 @@ def solve_terrain_candidate(
                 camera_matrix=camera.camera_matrix,
                 distortion_coefficients=camera.distortion_coefficients,
             )
-            ensemble = solve_pnp_ensemble(correspondences)
-            best = ensemble.best_candidate
+            ensemble = solve_pnp_ensemble(correspondences, config=pnp_config or PnpEnsembleConfig())
+            admitted = ensemble
+            if pnp_config is not None or refinement is not None:
+                admitted = replace(ensemble, candidates=tuple(
+                    candidate for candidate in ensemble.candidates
+                    if (solver is None or candidate.solver == solver)
+                    and (refinement is None or candidate.refinement == refinement)
+                    and candidate.positive_depth_ratio >= 1.0
+                    and candidate.jacobian_diagnostics.full_rank
+                ))
+            best = admitted.best_candidate
             if best is None:
-                failures.append(f"{side}: all PnP solvers failed: {ensemble.failures}")
+                failures.append(f"{side}: no admissible PnP solution (refinement/depth/rank): {ensemble.failures}")
                 continue
             solved[side] = (best, ensemble, annotation)
         except Exception as exc:
@@ -105,6 +127,13 @@ def solve_terrain_candidate(
         hashes.append((f"{side}_annotation_sha256", _payload_sha256(annotation)))
     quality.append(("reprojection_error_px", max((row[0].reprojection_rmse for row in solved.values()))))
     warnings = list(failures)
+    if pnp_config is not None or refinement is not None:
+        warnings.extend(
+            f"{side}: PnP pipeline solver={best.solver}; hypothesis={best.hypothesis_solver}; "
+            f"consensus_refit={best.consensus_refit_solver}; refinement={best.refinement}; "
+            f"residual_unit={best.residual_unit}"
+            for side, (best, _ensemble, _annotation) in solved.items()
+        )
     if not full_rank:
         warnings.append("PnP Jacobian is rank deficient; no DOF is marked applicable")
     candidate = OpticalPoseCandidate(

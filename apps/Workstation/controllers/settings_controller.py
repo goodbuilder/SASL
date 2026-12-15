@@ -941,6 +941,12 @@ class WorkstationSettingsController:
                 panel._workstation_setting("use_triangulation", panel.settings.use_triangulation)
             ),
             triangulation_extrinsics_source=panel._triangulation_extrinsics_source(),
+            gcs_udp_ip=panel._workstation_setting("gcs_udp_ip", panel.settings.gcs_udp_ip),
+            gcs_udp_port=panel._workstation_setting("gcs_udp_port", panel.settings.gcs_udp_port),
+            gcs_method_id=panel._workstation_setting("gcs_method_id", panel.settings.gcs_method_id),
+            gcs_auto_start=panel._workstation_setting("gcs_auto_start", panel.settings.gcs_auto_start),
+            gcs_solver_id=panel._workstation_setting("gcs_solver_id", panel.settings.gcs_solver_id),
+            gcs_solver_config_id=panel._workstation_setting("gcs_solver_config_id", panel.settings.gcs_solver_config_id),
             measurement_preferred_method=str(
                 panel._workstation_setting(
                     "measurement_preferred_method",

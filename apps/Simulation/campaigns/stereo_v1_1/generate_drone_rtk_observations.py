@@ -71,11 +71,20 @@ def generate_attempt(output_root: Path, run_id: str, attempt_id: str,
                      shared_bias_sigma_xyz_m: list[float] | None = None,
                      timestamp_offset_ns: int = 0,
                      output_dir: Path | None = None,
-                     scenario_id: str = "main") -> tuple[Path, Path]:
+                     scenario_id: str = "main",
+                     protocol_path: Path | None = None,
+                     ground_truth_root: Path | None = None) -> tuple[Path, Path]:
     root = output_root.resolve()
     status = json.loads((root / "run_status.json").read_text(encoding="utf-8"))
+    from campaigns.stereo_v1_1.analysis_inputs import is_raw_source, raw_source_slots, explicit_raw_protocol
+    raw_source=is_raw_source(status)
+    if raw_source:
+        status,_=raw_source_slots(root)
+        if output_dir is None:raise ValueError("raw RTK outputs require separate output_dir")
+        from campaigns.stereo_v1_1.analysis_inputs import require_separate_output
+        require_separate_output(root,output_dir)
     slot = next((row for row in status["run_slots"] if row["run_id"] == run_id), None)
-    if slot is None or slot["status"] not in ("VALID", "VALID_WITH_WARNINGS"):
+    if slot is None or slot["status"] not in (("RAW_DATA_READY",) if raw_source else ("VALID", "VALID_WITH_WARNINGS")):
         raise ValueError(f"run is not a source-QC-valid 39-slot attempt: {run_id}")
     attempt = slot["attempts"][-1]
     if attempt["attempt_id"] != attempt_id:
@@ -83,9 +92,13 @@ def generate_attempt(output_root: Path, run_id: str, attempt_id: str,
     if trial_index < 0:
         raise ValueError("trial index must be nonnegative")
 
-    spec = json.loads(SPEC_PATH.read_text(encoding="utf-8-sig"))
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8-sig"))
-    source = next(row for row in manifest["runs"] if row["run_id"] == run_id)
+    if raw_source:
+        spec=explicit_raw_protocol(root,protocol_path)
+        source=slot  # Already matched against the frozen workbook; never bundled legacy seeds.
+    else:
+        spec = json.loads(SPEC_PATH.read_text(encoding="utf-8-sig"))
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8-sig"))
+        source = next(row for row in manifest["runs"] if row["run_id"] == run_id)
     sigma = ([float(value) for value in sigma_xyz_m] if sigma_xyz_m is not None else
              [float(value) for value in spec["reprocessing"]["rtk_sigma_xyz_m"][1]])
     if len(sigma) != 3 or any(not math.isfinite(value) or value < 0 for value in sigma):
@@ -101,7 +114,8 @@ def generate_attempt(output_root: Path, run_id: str, attempt_id: str,
         raise ValueError("scenario_id must be a path-free identifier")
     period_ns = int(round(1e9 / float(spec["reprocessing"]["rtk_sample_rate_hz"])))
     attempt_dir = root / attempt["recording_path"]
-    truth_path = attempt_dir / "ground_truth.jsonl"
+    from campaigns.stereo_v1_1.analysis_inputs import authoritative_gt_path
+    truth_path = authoritative_gt_path(root,slot,ground_truth_root)
     truth_rows = _read_rows(truth_path)
     groups: dict[int, list[dict]] = {}
     for row in truth_rows:
@@ -169,6 +183,13 @@ def generate_attempt(output_root: Path, run_id: str, attempt_id: str,
         "method_allowlist": ["A_rtk_independent", "B_rtk_joint"],
         "estimator_input": False,
     }
+    if raw_source:
+        provenance_payload.update(source_protocol_sha256=_sha256(protocol_path),source_workbook_sha256=status.get("workbook_sha256"),source_status_sha256=_sha256(root/"run_status.json"),run_seed_source="frozen_workbook",ground_truth_authority="verified original bag-derived GT view",source_ground_truth_view_sha256=_sha256(truth_path.parent/"ground_truth_view.json"))
+        provenance_payload["sampling_grid"] = [{"simulation_epoch":epoch,"first_native_gt_timestamp_ns":rows[0]["source_timestamp_ns"],
+            "last_native_gt_timestamp_ns":rows[-1]["source_timestamp_ns"],
+            "first_grid_tick_ns":((int(rows[0]["source_timestamp_ns"])+period_ns-1)//period_ns)*period_ns,
+            "sample_index_origin":0,"period_ns":period_ns} for epoch,rows in sorted(by_epoch.items())]
+        provenance_payload["noise_key_policy"] = "run_id + frozen requested seed + MC index + epoch + grid sample_index; corrected GT start may shift realizations"
     provenance_text = json.dumps(provenance_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     if output.exists() or provenance.exists():
         if not output.is_file() or not provenance.is_file():

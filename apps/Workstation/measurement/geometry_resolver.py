@@ -113,8 +113,8 @@ def resolve_measurement_attempt(
     pixhawk_geometry_method = method_id in {
         PIXHAWK_RTK_LIVE,
         PIXHAWK_RP_GPS_BASELINE_YAW,
-    }
-    baseline_yaw_method = method_id == PIXHAWK_RP_GPS_BASELINE_YAW
+    } and not method_status.candidate_id
+    baseline_yaw_method = method_id == PIXHAWK_RP_GPS_BASELINE_YAW and not method_status.candidate_id
     triangulation_source = "pixhawk" if pixhawk_geometry_method else "checkerboard"
     geometry_kind = (
         "live_pixhawk_baseline_yaw"

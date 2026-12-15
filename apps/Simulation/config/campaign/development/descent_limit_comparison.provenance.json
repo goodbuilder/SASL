@@ -1,0 +1,81 @@
+{
+  "source_workbook_sha256": "3973763fc31c6ad700e50e365ae5e2a81de4db95e601cb29beb273d9c74d2bca",
+  "development_workbook_sha256": "e841c6eee2e22e46ed4f433b975e220652c621d33ede2f0a93b8da9d1471605c",
+  "cell_changes": [
+    [
+      "EnvironmentContract",
+      "G4",
+      [
+        "7590a6b74ab5e34a2ea14abb7432ceb11151747d7edf1fa431674ab05512b511",
+        null
+      ],
+      [
+        "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+        null
+      ]
+    ],
+    [
+      "EnvironmentContract",
+      "G6",
+      [
+        "7590a6b74ab5e34a2ea14abb7432ceb11151747d7edf1fa431674ab05512b511",
+        null
+      ],
+      [
+        "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+        null
+      ]
+    ],
+    [
+      "EnvironmentContract",
+      "G7",
+      [
+        "7590a6b74ab5e34a2ea14abb7432ceb11151747d7edf1fa431674ab05512b511",
+        null
+      ],
+      [
+        "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+        null
+      ]
+    ],
+    [
+      "EnvironmentContract",
+      "G2",
+      [
+        "7590a6b74ab5e34a2ea14abb7432ceb11151747d7edf1fa431674ab05512b511",
+        null
+      ],
+      [
+        "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+        null
+      ]
+    ],
+    [
+      "EnvironmentContract",
+      "G3",
+      [
+        "7590a6b74ab5e34a2ea14abb7432ceb11151747d7edf1fa431674ab05512b511",
+        null
+      ],
+      [
+        "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+        null
+      ]
+    ],
+    [
+      "EnvironmentContract",
+      "G5",
+      [
+        "7590a6b74ab5e34a2ea14abb7432ceb11151747d7edf1fa431674ab05512b511",
+        null
+      ],
+      [
+        "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+        null
+      ]
+    ]
+  ],
+  "native_features_preserved": true,
+  "all_run_parameters_preserved": true,
+  "world_changes": "viewer grid/origin/sun visualization and camera-body visual mesh scale only; nonvisual XML equal"
+}

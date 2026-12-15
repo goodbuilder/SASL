@@ -5,6 +5,8 @@ from __future__ import annotations
 from Workstation.workstation_core.target_level_coordinates import LEVEL_OUTPUT_FIELDS
 
 import math
+import hashlib
+import json
 from datetime import datetime
 from statistics import median
 from typing import Any, Mapping
@@ -40,7 +42,7 @@ SHORT_METHODS = {
     "pixhawk_rtk_live": "Pixhawk RTK", "pixhawk_rp_gps_baseline_yaw": "GPS Yaw 90°",
     "checkerboard_stereo": "Checkerboard", "horizon_hybrid": "Horizon", "mountain_gnss": "Mountain",
     "drone_rtk_rotation_hybrid": "Drone Rot", "drone_rtk_multiview": "Drone MV",
-    "terrain_pnp": "Terrain PnP", "combined_hybrid": "Combined", "cloud_gnss": "Cloud",
+    "terrain_pnp": "Terrain PnP", "combined_hybrid": "Combined", "cloud_gnss": "Cloud", "drone_gnss_calibrated": "Drone GNSS Calibrated",
 }
 STATUS_LABELS = {
     "VALID": "정상", "ESTIMATED": "추정", "BLOCKED": "계산 불가",
@@ -49,6 +51,38 @@ STATUS_LABELS = {
 }
 RUN_LABELS = {"RUNNING": "측정 중", "STOPPED_DRAINING": "측정 종료 · 계산 대기", "STOPPED": "측정 종료", "INTERRUPTED": "중단된 기록"}
 RT_FIELDS = tuple(f"R{r}{c}" for r in (1, 2, 3) for c in (1, 2, 3)) + ("T_R", "T_D", "T_F")
+SOLVER_IDENTITY_COLUMNS = ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "pose_solution_id", "batch_id")
+
+
+def solver_cells(row):
+    outcome = row.outcome or {}
+    return {name: getattr(row, name, "") or outcome.get(name) or None for name in SOLVER_IDENTITY_COLUMNS}
+
+
+def variant_key(row):
+    cells = solver_cells(row)
+    return (row.method_id, cells["solver_id"] or "", cells["solver_config_id"] or "")
+
+
+def variant_label(key):
+    method, solver, config = key
+    label = SHORT_METHODS.get(method, method)
+    return label if not solver and not config else f"{label} · {solver or 'legacy_unspecified'} · {config}"
+
+
+def result_variants(snapshot, *, attempted_only=True):
+    keys = {variant_key(row) for row in snapshot.method_results if row.attempted or not attempted_only}
+    return sorted(keys, key=lambda key: (MEASUREMENT_METHOD_IDS.index(key[0]), key[1], key[2]))
+
+
+def representative_cell(snapshot, row):
+    metadata = snapshot.metadata
+    config = metadata.get("measurement_selected_solver_config_id")
+    solver = metadata.get("measurement_selected_solver_id")
+    method = metadata.get("measurement_preferred_method")
+    if not (config and solver and method):
+        return None
+    return variant_key(row) == (method, solver, config)
 
 
 def finite(value: object) -> bool:
@@ -59,7 +93,11 @@ def rt_id(row: MethodResultRow) -> str:
     if not row.attempted:
         return ""
     method_number = MEASUREMENT_METHOD_IDS.index(row.method_id) + 1
-    return f"RT-{row.pair_sequence:06d}-{method_number:02d}"
+    base = f"RT-{row.pair_sequence:06d}-{method_number:02d}"
+    identity = solver_cells(row)
+    if any(identity.values()):
+        return base + "-" + hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return base
 
 
 def rt_sources(row: MethodResultRow) -> tuple[str, str]:
@@ -83,14 +121,15 @@ def attempted_methods(snapshot: MeasurementSnapshot) -> list[str]:
     return [method for method in MEASUREMENT_METHOD_IDS if method in used]
 
 
-def transform_summary(snapshot: MeasurementSnapshot, method: str) -> dict[str, object]:
-    results = [r for r in snapshot.method_results if r.method_id == method and r.attempted]
+def transform_summary(snapshot: MeasurementSnapshot, method: str | tuple) -> dict[str, object]:
+    key = method if isinstance(method, tuple) else (method, "", "")
+    results = [r for r in snapshot.method_results if variant_key(r) == key and r.attempted]
     cells = [flat_transform_cells(r.derived or {}) for r in results]
     def change(fields):
         values = [tuple(c.get(k) for k in fields) for c in cells if all(finite(c.get(k)) for k in fields)]
         return "미확보" if not values else "변화" if any(v != values[0] for v in values[1:]) else "고정"
     return {
-        "Method": SHORT_METHODS.get(method, method),
+        "Method": variant_label(key),
         "계산 시도": len(results), "R": change(RT_FIELDS[:9]), "t": change(RT_FIELDS[9:]),
         "R,t 확보": sum(all(finite(c.get(k)) for k in RT_FIELDS) for c in cells),
     }
@@ -140,7 +179,7 @@ def _finish(sheet, *, widths: Mapping[int, float] | None = None, header: int = 4
 
 def rt_locations(snapshot: MeasurementSnapshot, max_row: int = 1_048_575) -> dict[str, tuple[str, int]]:
     # Four title rows, summary header+rows, blank, section title, history header.
-    start = 8 + len(attempted_methods(snapshot))
+    start = 8 + len(result_variants(snapshot))
     result = {}
     first_capacity = max_row - start + 1
     for index, row in enumerate(r for r in snapshot.method_results if r.attempted):
@@ -164,6 +203,7 @@ def result_cells(snapshot: MeasurementSnapshot, row: MethodResultRow, pair) -> d
         **{name: d.get(name) for name in ("target_latitude_deg", "target_longitude_deg", "target_altitude_ellipsoid_m", "target_altitude_msl_m", *LEVEL_OUTPUT_FIELDS)},
         "상태": STATUS_LABELS.get(row.status, row.status), "사유": row.reason or None,
         "R,t 번호": rt_id(row) or None,
+        **solver_cells(row), "Representative": representative_cell(snapshot, row),
     }
 
 
@@ -180,13 +220,17 @@ def write_front_sheets(workbook, formats, snapshot: MeasurementSnapshot, writer_
     ))
     summary.blank()
     header = summary.row
-    columns = ("Method", "시도", "정상", "추정", "미산출", "미시도", "중앙값 (m)", "최소 (m)", "최대 (m)")
+    columns = ("Method", "시도", "정상", "추정", "미산출", "미시도", "중앙값 (m)", "최소 (m)", "최대 (m)", "solver_id", "solver_config_id", "Representative")
     rows = []
+    variants = result_variants(snapshot, attempted_only=False)
     for method in MEASUREMENT_METHOD_IDS:
-        items = [r for r in snapshot.method_results if r.method_id == method]
+      for key in [key for key in variants if key[0] == method] or [(method, "", "")]:
+        items = [r for r in snapshot.method_results if variant_key(r) == key]
         ranges = [r.derived.get("range_m") for r in items if r.status in {"VALID", "ESTIMATED"} and r.derived and finite(r.derived.get("range_m"))]
         rows.append({
-            "Method": SHORT_METHODS[method], "시도": sum(r.attempted for r in items),
+            "Method": SHORT_METHODS[method], "solver_id": key[1] or None, "solver_config_id": key[2] or None,
+            "Representative": representative_cell(snapshot, items[0]) if items else None,
+            "시도": sum(r.attempted for r in items),
             "정상": sum(r.status == "VALID" for r in items), "추정": sum(r.status == "ESTIMATED" for r in items),
             "미산출": sum(r.attempted and r.status not in {"VALID", "ESTIMATED"} for r in items),
             "미시도": sum(not r.attempted for r in items),
@@ -203,16 +247,22 @@ def write_front_sheets(workbook, formats, snapshot: MeasurementSnapshot, writer_
 
     compare = writer_type(workbook, COMPARE, formats)
     _title(compare, "방법별 거리 비교", snapshot, "같은 영상 쌍 기준 · 거리 단위 m · † 추정 결과 · — 값 없음")
-    methods = attempted_methods(snapshot)
-    columns = ("영상 쌍", "경과시간 (s)", *(SHORT_METHODS[m] for m in methods))
-    by_pair = {(r.pair_id, r.method_id): r for r in snapshot.method_results}
+    methods = result_variants(snapshot)
+    columns = ("영상 쌍", "경과시간 (s)", *(variant_label(key) for key in methods))
+    by_pair = {}
+    for result in snapshot.method_results:
+        by_pair.setdefault((result.pair_id, variant_key(result)), []).append(result)
     compare.header(columns)
     for pair in snapshot.pairs:
         compare.data_row(columns)
         compare.cell(compare.row, 0, pair.pair_sequence)
         compare.cell(compare.row, 1, _elapsed(snapshot, pair), header="경과시간 (s)")
         for index, method in enumerate(methods, 2):
-            result = by_pair.get((pair.pair_id, method))
+            matches = by_pair.get((pair.pair_id, method), ())
+            if len(matches) > 1:
+                compare.cell(compare.row, index, f"다중 실행 ({len(matches)})")
+                continue
+            result = matches[0] if matches else None
             value = None if result is None else (result.derived or {}).get("range_m")
             if result is not None and result.status in {"VALID", "ESTIMATED"} and finite(value):
                 compare.worksheet.write_number(compare.row, index, value, formats["estimated_metre"] if result.status == "ESTIMATED" else formats["metre"])
@@ -228,6 +278,7 @@ def write_front_sheets(workbook, formats, snapshot: MeasurementSnapshot, writer_
     _title(coordinate, "방법별 좌표 결과", snapshot, "스테레오 중심 FRD: 전방·우측·하방 · 단위 m")
     columns = ("영상 쌍", "경과시간 (s)", "Method", "거리 (m)", "전방 (m)", "우측 (m)", "하방 (m)", "상태", "사유", "R,t 번호")
     columns += ("target_latitude_deg", "target_longitude_deg", "target_altitude_ellipsoid_m", "target_altitude_msl_m", *LEVEL_OUTPUT_FIELDS)
+    columns += (*SOLVER_IDENTITY_COLUMNS, "Representative")
     coordinate.table(columns, (result_cells(snapshot, r, pairs.get(r.pair_id)) for r in snapshot.method_results))
     _finish(coordinate, widths={0: 10, 1: 16, 2: 18, **{i: 13 for i in range(3, 7)}, 7: 16, 8: 38, 9: 20})
 
@@ -255,7 +306,7 @@ def write_front_sheets(workbook, formats, snapshot: MeasurementSnapshot, writer_
             if value.get("state") == "FAILED" or value.get("dropped_records") or value.get("unmirrored_records"):
                 issues.append({"Method": stream, "상태": f"{label} 저장 문제",
                     "사유": value.get("last_error") or f"누락 {value.get('dropped_records', 0)}, 미반영 {value.get('unmirrored_records', 0)}"})
-    diagnostic.table(("영상 쌍", "경과시간 (s)", "Method", "상태", "사유", "경고", "광선 간격 (m)", "광선 각도 (deg)", "R,t 번호"), issues)
+    diagnostic.table(("영상 쌍", "경과시간 (s)", "Method", "상태", "사유", "경고", "광선 간격 (m)", "광선 각도 (deg)", "R,t 번호", *SOLVER_IDENTITY_COLUMNS), issues)
     _finish(diagnostic, widths={0: 10, 1: 16, 2: 18, 3: 18, 4: 45, 5: 45, 6: 17, 7: 18, 8: 20})
 
     rt = writer_type(workbook, RT, formats)
@@ -264,10 +315,10 @@ def write_front_sheets(workbook, formats, snapshot: MeasurementSnapshot, writer_
     rt.blank()
     rt.marker("영상 쌍·Method별 기록 · R과 t는 확보된 값만 표시 · 결과 상태와 별도")
     rt_header = rt.row
-    columns = ("R,t 번호", "영상 쌍", "경과시간 (s)", "Method", *RT_FIELDS, "R 출처", "t 출처", "결과 상태")
+    columns = ("R,t 번호", "영상 쌍", "경과시간 (s)", "Method", *RT_FIELDS, "R 출처", "t 출처", "결과 상태", *SOLVER_IDENTITY_COLUMNS, "Representative")
     rt.table(columns, (
         {"R,t 번호": rt_id(r), "영상 쌍": r.pair_sequence, "경과시간 (s)": _elapsed(snapshot, pairs.get(r.pair_id)),
-         "Method": SHORT_METHODS.get(r.method_id, r.method_id), **flat_transform_cells(r.derived or {}),
+         "Method": SHORT_METHODS.get(r.method_id, r.method_id), **flat_transform_cells(r.derived or {}), **solver_cells(r), "Representative": representative_cell(snapshot, r),
          "R 출처": rt_sources(r)[0], "t 출처": rt_sources(r)[1], "결과 상태": STATUS_LABELS.get(r.status, r.status)}
         for r in snapshot.method_results if r.attempted
     ))
@@ -313,11 +364,11 @@ def _chart_points(points, limit=2000):
 def append_trend_chart(workbook, provenance, snapshot, report_info):
     """Twelve native XY charts backed by frozen results, including empty slots."""
     pairs = {p.pair_id: p for p in snapshot.pairs}
-    methods = attempted_methods(snapshot)
+    methods = result_variants(snapshot)
     by_method = {method: [] for method in methods}
     for row in snapshot.method_results:
-        if row.method_id in by_method:
-            by_method[row.method_id].append(row)
+        if variant_key(row) in by_method:
+            by_method[variant_key(row)].append(row)
     for field_index, (field, title, unit) in enumerate(RESULT_CHART_FIELDS):
         chart = workbook.add_chart({"type": "scatter", "subtype": "straight"})
         series_count = 0
@@ -333,7 +384,7 @@ def append_trend_chart(workbook, provenance, snapshot, report_info):
             shortened |= len(sampled) < len(points)
             provenance.ensure_room(len(sampled) + 2)
             provenance.blank()
-            provenance.marker(SHORT_METHODS[method] + f" chart values: elapsed_s, {field}")
+            provenance.marker(variant_label(method) + f" chart values: elapsed_s, {field}")
             start = provenance.row
             for x, y in sampled:
                 provenance.worksheet.write_number(provenance.row, 0, x)
@@ -344,10 +395,10 @@ def append_trend_chart(workbook, provenance, snapshot, report_info):
                 provenance.row += 1
             # Stable method identity across all fields, even when other methods
             # have no geographic/level inputs in one of the charts.
-            style = MEASUREMENT_METHOD_IDS.index(method)
+            style = MEASUREMENT_METHOD_IDS.index(method[0])
             color = ("#333333", "#A02828", "#777777")[style % 3]
             chart.add_series({
-                "name": SHORT_METHODS[method],
+                "name": variant_label(method),
                 "categories": [provenance.name, start, 0, provenance.row - 1, 0],
                 "values": [provenance.name, start, 1, provenance.row - 1, 1],
                 "line": {"width": 1.4, "color": color,

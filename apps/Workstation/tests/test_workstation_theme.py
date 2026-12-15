@@ -20,7 +20,9 @@ def _hex_colors_under(root: Path) -> set[str]:
     return {
         match.group(0).lower()
         for source_path in root.rglob("*.py")
-        if not {"tests", "tools", ".venv", "__pycache__"}.intersection(
+        # Scientific figure generators under docs have their own publication
+        # palettes; this gate protects the application UI's color contract.
+        if not {"tests", "tools", "docs", ".venv", "__pycache__"}.intersection(
             source_path.relative_to(root).parts
         )
         for match in HEX_COLOR_RE.finditer(source_path.read_text(encoding="utf-8"))
@@ -44,3 +46,16 @@ def test_workstation_python_color_literals_are_neutral_or_red() -> None:
 
     assert colors
     assert all(_is_neutral_or_red(value) for value in colors), sorted(colors)
+
+
+def test_theme_scan_excludes_paper_figures_but_keeps_application_colors(tmp_path) -> None:
+    figures = tmp_path / "docs" / "papers"
+    figures.mkdir(parents=True)
+    (figures / "plot.py").write_text("COLOR = '#0072B2'\n", encoding="utf-8")
+    application = tmp_path / "workspace_views"
+    application.mkdir()
+    widget = application / "widget.py"
+    widget.write_text("COLOR = '#202020'\n", encoding="utf-8")
+    assert _hex_colors_under(tmp_path) == {"#202020"}
+    widget.write_text("COLOR = '#0072B2'\n", encoding="utf-8")
+    assert not all(_is_neutral_or_red(value) for value in _hex_colors_under(tmp_path))

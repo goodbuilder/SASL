@@ -7,6 +7,8 @@ origins, optical RDF, baseline-center FRD or world NED implicitly.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
+from itertools import chain
 from pathlib import Path
 from typing import Iterable
 from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_IDS
@@ -33,6 +35,7 @@ def save_session_files(
     gnss_base_rows: Iterable[dict[str, object]] | None = None,
     extrinsics_comparison_rows: Iterable[dict[str, object]] | None = None,
     method_evaluation_bundle_rows: Iterable[dict[str, object]] | None = None,
+    solver_evidence: Mapping[str, Iterable[dict[str, object]]] | None = None,
 ) -> SavedSessionFiles:
     """Finalize canonical JSONL plus derived Parquet in one generation.
 
@@ -48,9 +51,25 @@ def save_session_files(
         GNSS_BASE_TIMELINE_FILENAME,
         MEASUREMENT_PAIRS_FILENAME,
         PX4_TIMELINE_FILENAME,
+        SOLVER_RESULTS_FILENAME,
         finalize_session_parquet_artifacts,
     )
     output_dir = Path(output_dir)
+    if solver_evidence is not None:
+        if not isinstance(solver_evidence, Mapping):
+            raise TypeError("solver_evidence must be a stream mapping")
+        unknown = set(solver_evidence).difference(_storage_schema.SOLVER_EVIDENCE_STREAMS)
+        if unknown:
+            raise ValueError(f"unknown solver evidence streams: {sorted(unknown)}")
+    solver_sources = {} if solver_evidence is None else dict(solver_evidence)
+    storage_schema = (
+        _storage_schema.MEASUREMENT_STORAGE_SCHEMA if solver_evidence is None
+        else _storage_schema.SOLVER_MEASUREMENT_STORAGE_SCHEMA
+    )
+    storage_version = (
+        _storage_schema.MEASUREMENT_STORAGE_SCHEMA_VERSION if solver_evidence is None
+        else _storage_schema.SOLVER_MEASUREMENT_STORAGE_SCHEMA_VERSION
+    )
     session_id, measurement_id = _storage_generation._validate_measurement_storage_identity(
         output_dir, metadata
     )
@@ -118,6 +137,9 @@ def save_session_files(
             write_stream("method_evaluation_bundles", indexes.method_bundle_rows(method_evaluation_bundle_rows or (), method_tables), "workstation-method-evaluation-bundle-v1")
             for method_id, rows in method_tables.items():
                 write_stream(f"method_result_{method_id}", rows, "workstation-method-evaluation-v1")
+            if solver_evidence is not None:
+                for key, (_role, _path, identity) in _storage_schema.SOLVER_EVIDENCE_STREAMS.items():
+                    write_stream(key, _validated_solver_evidence_rows(solver_sources.get(key, ()), identity), "workstation-solver-evidence-v1")
             write_stream("raw_extrinsics_comparison", indexes.generic_rows(extrinsics_comparison_rows or ()), "_normalized_generic_rows")
             if not disk_rows["raw_extrinsics_comparison"]:
                 disk_rows["raw_extrinsics_comparison"].path.unlink()
@@ -125,7 +147,7 @@ def save_session_files(
                 jsonl_details.pop("raw_extrinsics_comparison")
                 disk_rows.pop("raw_extrinsics_comparison")
             # Manifest/resource order follows the historical stream catalog.
-            order = ("raw_stereo_measurements", "raw_camera_left", "raw_camera_right", "raw_px4_left", "raw_px4_right", "raw_gnss_base", "geometry_contexts", "time_sync_epochs", "method_evaluation_bundles", *(f"method_result_{method_id}" for method_id in MEASUREMENT_METHOD_IDS), "raw_px4_drone", "raw_extrinsics_comparison")
+            order = ("raw_stereo_measurements", "raw_camera_left", "raw_camera_right", "raw_px4_left", "raw_px4_right", "raw_gnss_base", "geometry_contexts", "time_sync_epochs", "method_evaluation_bundles", *(f"method_result_{method_id}" for method_id in MEASUREMENT_METHOD_IDS), "raw_px4_drone", "raw_extrinsics_comparison", *_storage_schema.SOLVER_EVIDENCE_STREAMS)
             jsonl_streams.sort(key=lambda stream: order.index(stream[0]))
             jsonl_details = {key: jsonl_details[key] for key in order if key in jsonl_details}
             artifacts = finalize_session_parquet_artifacts(
@@ -135,6 +157,11 @@ def save_session_files(
                 px4_rows={source: _storage_projection._iter_project_px4_typed_fields(disk_rows[f"raw_px4_{source}"]) for source in dict.fromkeys((*px4_sources, "left", "right"))},
                 gnss_base_rows=disk_rows["raw_gnss_base"],
                 geometry_comparison_rows=disk_rows.get("raw_extrinsics_comparison", ()),
+                solver_run_rows=disk_rows.get("solver_runs"),
+                solver_evaluation_rows=(
+                    chain.from_iterable(disk_rows[f"method_result_{method_id}"] for method_id in MEASUREMENT_METHOD_IDS)
+                    if solver_evidence is not None else ()
+                ),
             )
             for key, rows in disk_rows.items():
                 if key not in _storage_schema.AUTHORITATIVE_JSONL_STREAMS:
@@ -149,6 +176,8 @@ def save_session_files(
             "pixhawk_timeline_parquet": f"data/{PX4_TIMELINE_FILENAME}",
             "gnss_base_timeline_parquet": f"data/{GNSS_BASE_TIMELINE_FILENAME}",
             "geometry_comparison_parquet": f"data/{GEOMETRY_COMPARISON_FILENAME}",
+            **({"solver_results_parquet": f"data/{SOLVER_RESULTS_FILENAME}"}
+               if artifacts.solver_results is not None else {}),
             "context": "data/context.json",
         }
         context_payload = {
@@ -179,6 +208,11 @@ def save_session_files(
             ),
             "gnss_base_timeline": ("raw_gnss_base",),
             "geometry_comparison": ("raw_extrinsics_comparison",),
+            **({"solver_results": (
+                "solver_runs",
+                *(f"method_result_{method_id}" for method_id in MEASUREMENT_METHOD_IDS
+                  if jsonl_details[f"method_result_{method_id}"]["row_count"]),
+            )} if artifacts.solver_results is not None else {}),
         }
         for artifact_key, source_keys in parquet_derivations.items():
             parquet_details[artifact_key]["derived_from"] = [
@@ -214,11 +248,12 @@ def save_session_files(
                     f"method_result_{method_id}"
                     for method_id in MEASUREMENT_METHOD_IDS
                 ),
+                *(_storage_schema.SOLVER_EVIDENCE_STREAMS if solver_evidence is not None else ()),
             )
         ]
         generation_manifest = {
-            "schema": _storage_schema.MEASUREMENT_STORAGE_SCHEMA,
-            "schema_version": _storage_schema.MEASUREMENT_STORAGE_SCHEMA_VERSION,
+            "schema": storage_schema,
+            "schema_version": storage_version,
             "session_id": session_id,
             "measurement_id": measurement_id,
             "measurement_package_id": measurement_id,
@@ -287,8 +322,8 @@ def save_session_files(
             except Exception as rollback_exc:
                 rollback_error = str(rollback_exc)
         failure = {
-            "schema": _storage_schema.MEASUREMENT_STORAGE_SCHEMA,
-            "schema_version": _storage_schema.MEASUREMENT_STORAGE_SCHEMA_VERSION,
+            "schema": storage_schema,
+            "schema_version": storage_version,
             "session_id": session_id,
             "measurement_id": measurement_id,
             "status": "failed",
@@ -343,6 +378,7 @@ def save_session_files(
         pixhawk_timeline_parquet=data_view / PX4_TIMELINE_FILENAME,
         gnss_base_timeline_parquet=data_view / GNSS_BASE_TIMELINE_FILENAME,
         geometry_comparison_parquet=data_view / GEOMETRY_COMPARISON_FILENAME,
+        solver_results_parquet=(data_view / SOLVER_RESULTS_FILENAME if artifacts.solver_results is not None else None),
         review_xlsx=review_path,
         manifest=manifest_output,
         authoritative_jsonl_files=tuple(
@@ -360,6 +396,7 @@ def save_session_files(
         gnss_base_rows,
         extrinsics_comparison_rows,
         method_evaluation_bundle_rows,
+        *solver_sources.values(),
     ):
         if isinstance(source_rows, SpoolRows):
             source_rows.discard_spool()
@@ -374,3 +411,19 @@ def save_session_files(
         pass
     _storage_generation._cleanup_v2_generations(output_dir)
     return saved
+
+
+def _validated_solver_evidence_rows(rows, identity):
+    """Retain source values/frames while rejecting malformed or duplicate records."""
+    seen = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise TypeError("solver evidence rows must be mappings")
+        record = dict(row)
+        value = record.get(identity)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"solver evidence requires non-empty {identity}")
+        if value in seen:
+            raise ValueError(f"duplicate solver evidence {identity}: {value}")
+        seen.add(value)
+        yield record

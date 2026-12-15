@@ -9,6 +9,7 @@ The caller must start lossless raw recording before invoking this controller.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -35,6 +36,9 @@ from campaigns.stereo_v1_1.campaign_setpoints import (
     send_position_velocity_yaw, send_position_yaw,
 )
 from campaigns.stereo_v1_1.entry_liftoff import VerticalLiftoffGate
+from campaigns.stereo_v1_1.descent_limit_readback import read_descent_parameter, compare_descent_limit
+from campaigns.stereo_v1_1.descent_limit_override import apply_descent_limit, validated_descent_limit
+from campaigns.stereo_v1_1.collection_contract import load_collection_contract, validate_collection_contract
 from campaigns.stereo_v1_1.offboard_arming import arm_with_offboard_stream
 from campaigns.stereo_v1_1.flight_gates import (
     OriginObservation, SettleSample, fit_observed_origin, science_start_ready,
@@ -106,6 +110,9 @@ class AttemptLog:
         self.required_hz = 50.0
         self.science_start_ns = None
         self.science_end_ns = None
+        self.descent_readback_path = attempt_dir / "descent_limit_readback.json"
+        self.descent_readback_summary = None
+        self.descent_application_summary = None
 
     def event(self, name: str, snapshot: FlightSnapshot | None = None, **details) -> None:
         row = {
@@ -161,6 +168,8 @@ class AttemptLog:
         self.send_timing.write(json.dumps(row, allow_nan=False) + "\n")
 
     def finish(self, status: str, **details) -> None:
+        details["descent_limit_readback"] = self.descent_readback_summary
+        details["descent_limit_application"] = self.descent_application_summary
         self.send_timing.flush()
         os.fsync(self.send_timing.fileno())
         self.send_timing.close()
@@ -181,6 +190,23 @@ class AttemptLog:
             handle.flush()
             os.fsync(handle.fileno())
 
+    def record_descent_limit(self, report: dict) -> None:
+        payload = {"run_id": self.run_id, "attempt_id": self.attempt_id, **report}
+        with self.descent_readback_path.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        self.descent_readback_summary = {
+            "path": self.descent_readback_path.name,
+            "sha256": hashlib.sha256(self.descent_readback_path.read_bytes()).hexdigest(),
+            "readback_status": report["readback"]["status"],
+            "comparison_status": report["comparison_status"],
+            "required_peak_down_mps": report["required_peak_down_mps"],
+            "observed_limit_mps": report["readback"]["value_mps"],
+        }
+        self.event("descent_limit_comparison", **self.descent_readback_summary)
+
     def coordinate_frame_check(self, **details) -> None:
         if self.coordinate_check_path.exists():
             raise FileExistsError("coordinate frame check was already written")
@@ -191,6 +217,21 @@ class AttemptLog:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
+
+    def record_descent_application(self, report: dict) -> None:
+        path = self.result_path.parent / "descent_limit_application.json"
+        with path.open("x", encoding="utf-8") as handle:
+            json.dump({"run_id": self.run_id, "attempt_id": self.attempt_id, **report},
+                      handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        self.descent_application_summary = {
+            "path": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "requested_limit_mps": report["requested_limit_mps"],
+            "confirmation_status": report["confirmation_status"],
+            "parameter_write_performed": report["parameter_write_performed"],
+        }
 
 
 def _snapshot(bridge: RosObservationBridge, cache: ObservationCache) -> FlightSnapshot | None:
@@ -313,6 +354,9 @@ def _vertical_liftoff(master, bridge, cache, log, launch, origin, yaw,
 
 def _fly(args, samples, log: AttemptLog, run_config: dict | None = None) -> dict:
     run_config = run_config or {}
+    collection_contract = validate_collection_contract(getattr(args, "collection_contract", None))
+    if collection_contract is not None and getattr(args, "descent_limit_mps", None) is not None:
+        raise ValueError("raw collection applies parameters before capture; controller readback is read-only")
     frame_gate = run_config.get("FrameGate", {})
     entry = run_config.get("Entry", {})
     motion = run_config.get("Motion", {})
@@ -348,6 +392,44 @@ def _fly(args, samples, log: AttemptLog, run_config: dict | None = None) -> dict
         wait_heartbeat(master, args.heartbeat_timeout_s)
         heartbeat = GcsHeartbeat(master)
         heartbeat.start()
+        # Observe before any mode/arm command. The comparison records an
+        # infeasible reference explicitly without changing the scientific protocol.
+        descent_readback = read_descent_parameter(master, emit=log.event, check_stop=_check_stop)
+        application = None
+        requested_limit = getattr(args, "descent_limit_mps", None)
+        if requested_limit is not None and descent_readback["status"] != "CANCELLED":
+            application = apply_descent_limit(master, requested_limit, descent_readback,
+                                              emit=log.event, check_stop=_check_stop)
+            log.record_descent_application(application)
+            descent_readback = application["confirmed_readback"] or {
+                "status": ("CANCELLED" if application["confirmation_status"] == "CANCELLED"
+                           else "UNVERIFIED_AFTER_APPLICATION"),
+                "value_mps": None, "failure_reason": application.get("failure_reason"),
+                "parameter_write_performed": False,
+            }
+        comparison = compare_descent_limit(samples, descent_readback)
+        if application is not None:
+            comparison.update(requested_limit_mps=application["requested_limit_mps"],
+                              parameter_write_performed=application["parameter_write_performed"],
+                              application_status=application["confirmation_status"],
+                              policy="explicit requested override; exact readback confirmation required before flight")
+        if collection_contract is not None:
+            expected = collection_contract["required_descent_limit_mps"]
+            comparison.update(
+                required_limit_mps=expected,
+                required_limit_confirmed=(descent_readback.get("status") == "READ"
+                                          and descent_readback.get("value_mps") == expected),
+                policy="raw collection: independent exact readback required before mode or arm; no controller parameter write")
+        log.record_descent_limit(comparison)
+        if descent_readback["status"] == "CANCELLED":
+            raise KeyboardInterrupt("descent-limit readback was cancelled")
+        if application is not None:
+            if application["confirmation_status"] == "CANCELLED":
+                raise KeyboardInterrupt("descent-limit application was cancelled")
+            if application["confirmation_status"] not in ("CONFIRMED", "ALREADY_SET"):
+                raise RuntimeError("requested development descent limit was not confirmed; flight not started")
+        if collection_contract is not None and not comparison["required_limit_confirmed"]:
+            raise RuntimeError("required collection descent limit 2.0 m/s was not independently confirmed; flight not started")
         origin, last_snapshot, spawn_yaw_check = _collect_origin(
             bridge, cache, log, frame_gate, vehicle,
         )
@@ -719,9 +801,13 @@ def main() -> int:
     parser.add_argument("--run-config-json", type=Path,
                         help="workbook parameters frozen for this attempt")
     parser.add_argument("--attempt-dir", type=Path, required=True)
+    parser.add_argument("--collection-contract-json", type=Path,
+                        help="Frozen raw collection contract; require independent descent-limit readback")
     parser.add_argument("--connect", default="udpin:0.0.0.0:14540")
     parser.add_argument("--timing-diagnostics", action="store_true",
                         help="Buffer callback/dispatch evidence until shutdown (development diagnosis)")
+    parser.add_argument("--descent-limit-mps", type=validated_descent_limit,
+                        help="Explicit development override for MPC_Z_VEL_MAX_DN; require readback before flight")
     parser.add_argument("--preflight-only", action="store_true",
                         help="Observe PX4/Gazebo origin and exit without mode, arm or flight commands")
     parser.add_argument("--setpoint-hz", type=float, default=20.0)
@@ -730,6 +816,9 @@ def main() -> int:
     parser.add_argument("--entry-lead-m", type=float, default=5.0)
     parser.add_argument("--land-timeout-s", type=float, default=90.0)
     args = parser.parse_args()
+    args.collection_contract = load_collection_contract(args.collection_contract_json)
+    if args.collection_contract is not None and args.descent_limit_mps is not None:
+        parser.error("raw collection controller is read-only; parameters are applied before capture")
     if args.setpoint_hz < 10 or args.setpoint_hz > 100:
         parser.error("--setpoint-hz must be between 10 and 100")
     if args.entry_timeout_s <= 0 or args.entry_lead_m <= 0 or args.land_timeout_s <= 0:

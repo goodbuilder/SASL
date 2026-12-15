@@ -85,7 +85,7 @@ def test_baseline_setup_keeps_live_rows_and_return_keeps_readout(monkeypatch):
     view.operation_tabs.setCurrentIndex(mountain_index)
     view.refresh({})
     assert view.operation_tabs.currentWidget() is not view.baseline_yaw90_pane
-    assert pane.layout().indexOf(pane.live_rt_group) < pane.layout().indexOf(pane.method_review_splitter)
+    assert pane.layout().indexOf(pane.live_rt_group) == pane.layout().count() - 1
     assert pane.live_rt_table.item(0,3).text() == 'LIVE'
     view.close()
 

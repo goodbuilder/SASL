@@ -1,0 +1,2 @@
+# UI compatibility
+Reuse QGroupBox, QPushButton, QTableView, existing statusStrip and source .ui forms. Fixed/interactive columns, bounded status/detail areas, explicit units and non-color statuses. Retain selection by execution identity and scroll on refresh. Verify unavailable, long failure, sign/precision rollover and cancel/retry states. Baseline runtime screenshots and post-change runtime verification remain NOT_RUN.

@@ -1,0 +1,19 @@
+digraph plan {
+ graph [rankdir=TB,bgcolor="white",pad=.25,nodesep=.3,ranksep=.4];
+ node [shape=box,style="rounded,filled",fillcolor="#edf3f7",color="#456879",fontname="Noto Sans CJK KR",fontsize=12,margin=".15,.1"];
+ edge [fontname="Noto Sans CJK KR",fontsize=10,color="#526d7d"];
+ a [label="현재: GRA-RTK 방법 명세\n성능·실용 최소 위치 수는 미검증",fillcolor="#fff2d6"];
+ b [label="G-001: 좌표·epoch·q/m·평가 mask 계약"];
+ c [label="기존 자세의 고정 평가 2×2\n기준 위치 ID 확인 후 replay 또는 새 기록"];
+ d [label="G-002: 선택·보류 wrapper 검증\nrank / prior / 공유 오차 / 실패 분모"];
+ e [label="G-003: 개발 threshold·policy 동결"];
+ f [label="G-004: 미관측 Simulation 비교\n동일 q,m,M 및 coverage"];
+ g [label="G-005: 선택 위치만 방문하는 현장 시험\n독립 GT·lever arm·epoch 확인"];
+ p [label="성능 결과를 새 원고 판본에 추가",fillcolor="#dff2e7"];
+ h [label="HOLD: 누락 계약 보완\n정지 표적 또는 출력 특성화",fillcolor="#fff2d6"];
+ j [label="PIVOT: geometry-only / 기존 A\n또는 중심·참조점 모델 별도 연구",fillcolor="#f7e3e0"];
+ a -> b; b -> c [label="PASS"];b -> h [label="미확인"];h -> b [label="보완 후"];
+ c -> d;d -> e [label="PASS"];d -> j [label="모델/분해 실패"];
+ e -> f;f -> g [label="차별적 효과"];f -> j [label="차이 없음"];
+ g -> p [label="GT 계약 충족"];g -> h [label="미충족"];
+}

@@ -1,14 +1,17 @@
 ---
+색상그룹: "워크스테이션"
 type: protocol
 year: 2003
-zotero_item: PQM6RCY3
+zotero_item_key: PQM6RCY3
 bibtex_key: schulzrinne_rtp_2003
 tags:
   - workstation
-  - RTCP
+  - rtcp
 ---
 
 # RFC 3550 — RTP: A Transport Protocol for Real-Time Applications
+
+**Zotero:** [Zotero에서 열기](zotero://select/library/items/PQM6RCY3)
 
 **Henning Schulzrinne, Stephen Casner, Ron Frederick, Van Jacobson.** RFC 3550 (2003). [IETF RFC Editor](https://datatracker.ietf.org/doc/rfc3550/)
 

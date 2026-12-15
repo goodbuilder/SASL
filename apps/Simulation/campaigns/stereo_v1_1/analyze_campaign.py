@@ -60,40 +60,17 @@ VARIANTS = ("RPY_IMU", "YAW_ONLY")
 ALL_DATA = "all_data"
 MATCHED_DATA = "matched_200"
 PIXEL_SIGMA_PX = 1.0
+ATTITUDE_TRACE_COMPONENTS = ("roll_optical_deg", "pitch_correction_deg", "yaw_heading_deg")
+ATTITUDE_TRACE_STAGES = ("actual", "initial", "estimated", "initial_error", "estimated_error")
+ATTITUDE_TRACE_CSV_FIELDS = [
+    f"{side}_{stage}_{component}"
+    for side in ("left", "right") for stage in ATTITUDE_TRACE_STAGES
+    for component in ATTITUDE_TRACE_COMPONENTS
+] + ["attitude_trace_record_kind", "left_initial_kind", "right_initial_kind"]
 
 
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _first_valid_attempt(slot: dict) -> dict:
-    attempts = slot.get("attempts")
-    if not isinstance(attempts, list):
-        raise ValueError(f"run {slot.get('run_id')} has no attempt list")
-    for attempt in attempts:
-        if not isinstance(attempt, dict):
-            raise ValueError(f"run {slot.get('run_id')} has a malformed attempt record")
-        if attempt.get("run_id") not in (None, slot.get("run_id")):
-            raise ValueError(f"run {slot.get('run_id')} contains an attempt from another run")
-        if attempt.get("status") in ("VALID", "VALID_WITH_WARNINGS"):
-            if (slot.get("status") in ("VALID", "VALID_WITH_WARNINGS")
-                    and slot["status"] != attempt.get("status")):
-                raise ValueError(f"run {slot.get('run_id')} status differs from its first valid attempt")
-            if not attempt.get("attempt_id") or not attempt.get("recording_path"):
-                raise ValueError(f"run {slot.get('run_id')} has an incomplete valid attempt record")
-            return attempt
-    raise ValueError(f"run {slot.get('run_id')} has no valid attempt")
-
-
-def _rig_group_from_calibration_id(calibration_run_id: object) -> str:
-    if not isinstance(calibration_run_id, str):
-        raise ValueError("evaluation result is missing its calibration run identity")
-    parts = calibration_run_id.split("-")
-    if (len(parts) != 3 or parts[0] not in ("G0", "G1")
-            or parts[1] not in {f"P{index}" for index in range(5)}
-            or not parts[2].startswith("R") or not parts[2][1:].isdigit()):
-        raise ValueError(f"invalid calibration run identity: {calibration_run_id}")
-    return parts[0]
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -210,6 +187,9 @@ def _load_analysis_protocol(root: Path, status: dict) -> tuple[dict, dict]:
 
 def _status_slots(root: Path) -> tuple[dict, list[dict]]:
     status = _read_json(root / "run_status.json")
+    from campaigns.stereo_v1_1.analysis_inputs import is_raw_source, raw_source_slots
+    if is_raw_source(status):
+        return raw_source_slots(root,fresh_qc=True)
     if status.get("planned_run_count") != 39 or len(status.get("run_slots", [])) != 39:
         raise ValueError("analysis requires the frozen 39-slot campaign status")
     if status.get("valid_run_count") != 39:
@@ -237,9 +217,7 @@ def _status_slots(root: Path) -> tuple[dict, list[dict]]:
     for slot in slots:
         if slot["status"] not in ("VALID", "VALID_WITH_WARNINGS"):
             raise ValueError(f"nonvalid source slot: {slot['run_id']}={slot['status']}")
-        record = _first_valid_attempt(slot)
-        if slot["status"] != record["status"]:
-            raise ValueError(f"source slot status differs from first valid attempt: {slot['run_id']}")
+        record = slot["attempts"][-1]
         attempt_dir = root / record["recording_path"]
         source_kwargs = ({"planned_source": workbook_sources[slot["run_id"]]}
                          if workbook_sources is not None else {})
@@ -247,7 +225,7 @@ def _status_slots(root: Path) -> tuple[dict, list[dict]]:
         # Workbook campaigns use the generic campaign census; the legacy
         # counted_in_39 flag is deliberately false for workbook sources.
         count_field = "counted_in_campaign" if workbook_sources is not None else "counted_in_39"
-        if qc["status"] != record["status"] or not qc.get(count_field, False):
+        if qc["status"] != slot["status"] or not qc.get(count_field, False):
             raise ValueError(f"fresh source QC differs from status: {slot['run_id']}")
     return status, slots
 
@@ -260,7 +238,7 @@ def _slot_by_id(slots: list[dict], run_id: str) -> dict:
 
 
 def _attempt_dir(root: Path, slot: dict) -> Path:
-    return root / _first_valid_attempt(slot)["recording_path"]
+    return root / slot["attempts"][-1]["recording_path"]
 
 
 def _science_window(attempt_dir: Path, last_image_stamp: int) -> tuple[int | None, int | None, int | None]:
@@ -281,11 +259,13 @@ def _science_window(attempt_dir: Path, last_image_stamp: int) -> tuple[int | Non
     return int(start["simulation_timestamp_ns"]), int(last_image_stamp), int(start["simulation_epoch"])
 
 
-def _image_pairs(root: Path, slot: dict) -> tuple[list[dict], dict]:
+def _image_pairs(root: Path, slot: dict, observations_root: Path | None = None) -> tuple[list[dict], dict]:
     """Join source pair IDs with YOLO centers and retain the science interval."""
     attempt_dir = _attempt_dir(root, slot)
-    left = {row["frame_id"]: row for row in _read_jsonl(attempt_dir / "observations_left.jsonl")}
-    right = {row["frame_id"]: row for row in _read_jsonl(attempt_dir / "observations_right.jsonl")}
+    from campaigns.stereo_v1_1.analysis_inputs import observation_directory
+    observations=observation_directory(root,slot,observations_root)
+    left = {row["frame_id"]: row for row in _read_jsonl(observations / "observations_left.jsonl")}
+    right = {row["frame_id"]: row for row in _read_jsonl(observations / "observations_right.jsonl")}
     indexed = _read_jsonl(attempt_dir / "image_index.jsonl")
     if not indexed:
         return [], {"science_start_ns": None, "science_end_ns": None,
@@ -306,7 +286,7 @@ def _image_pairs(root: Path, slot: dict) -> tuple[list[dict], dict]:
     pairs = []
     nominal_science_pair_count = 0
     detected_science_pair_count = 0
-    for pair in _read_jsonl(attempt_dir / "paired_observations.jsonl"):
+    for pair in _read_jsonl(observations / "paired_observations.jsonl"):
         stamp = int(pair["pair_midpoint_timestamp_ns"])
         if pair.get("simulation_epoch") != epoch or not start_ns <= stamp <= end_ns:
             continue
@@ -494,12 +474,17 @@ def _interpolate_rtk(rows: list[dict], pair: dict) -> dict | None:
 
 
 def _science_rtk_pairs(root: Path, slot: dict, trial: int, image_pairs: list[dict],
-                       output_root: Path | None = None) -> tuple[list[dict], list[dict]]:
-    attempt = _first_valid_attempt(slot)
+                       output_root: Path | None = None,
+                       protocol_path: Path | None = None,
+                       ground_truth_root: Path | None = None) -> tuple[list[dict], list[dict]]:
+    attempt = slot["attempts"][-1]
     target_dir = (Path(output_root).resolve() / slot["run_id"] / attempt["attempt_id"]
                   / "sensors" / f"trial_{trial:03d}") if output_root is not None else None
+    options = {"output_dir":target_dir}
+    if protocol_path is not None:options["protocol_path"]=protocol_path
+    if ground_truth_root is not None:options["ground_truth_root"]=ground_truth_root
     rtk_path, _provenance_path = generate_drone_rtk(
-        root, slot["run_id"], attempt["attempt_id"], trial, output_dir=target_dir,
+        root, slot["run_id"], attempt["attempt_id"], trial, **options,
     )
     rtk_rows = _read_jsonl(rtk_path)
     kept_pairs, paired_rtk = [], []
@@ -513,13 +498,13 @@ def _science_rtk_pairs(root: Path, slot: dict, trial: int, image_pairs: list[dic
 
 def _camera_sensor_path(root: Path, slot: dict, trial: int,
                         output_root: Path | None = None) -> Path:
-    attempt = _first_valid_attempt(slot)
+    attempt = slot["attempts"][-1]
     parent = Path(output_root).resolve() if output_root is not None else root / "파생_재처리"
     return parent / slot["run_id"] / attempt["attempt_id"] / "sensors" / f"trial_{trial:03d}" / "sensor_observations.json"
 
 
 def _attempt_id(slot: dict) -> str:
-    return str(_first_valid_attempt(slot)["attempt_id"])
+    return str(slot["attempts"][-1]["attempt_id"])
 
 
 def _evaluation_run_id(slots: list[dict], group: str, repetition: int) -> str:
@@ -578,10 +563,10 @@ def _calibration_input(root: Path, slot: dict, trial: int, cache: dict,
     key = (slot["run_id"], trial)
     if key in cache:
         return cache[key]
-    pairs, pair_summary = _image_pairs(root, slot)
     roots = generated_roots or {}
+    pairs, pair_summary = _image_pairs(root, slot, roots.get("observations"))
     rtk_pairs, rtk_values = _science_rtk_pairs(
-        root, slot, trial, pairs, roots.get("drone_rtk"),
+        root, slot, trial, pairs, roots.get("drone_rtk"), roots.get("protocol"), roots.get("ground_truth"),
     )
     sensor_path = _camera_sensor_path(root, slot, trial, roots.get("camera"))
     if not sensor_path.is_file():
@@ -614,6 +599,8 @@ def _not_run_result(method: str, variant: str, pair_count: int, reason: str,
         "imu_prior_means_rad": None,
         "imu_prior_covariance_rad2": None,
         "initial_R_WC": None,
+        "initial_phi_theta_psi_rad": None,
+        "requested_initial_yaw_rad": dict(trial_config.get("initial_yaw_rad", {})),
         "estimated_R_WC": None,
         "estimated_phi_theta_psi_rad": None,
         "attitude_covariance_rad2": None,
@@ -632,7 +619,8 @@ def _calibrate_scope(root: Path, slot: dict, trial: int, yaw_case: str,
                      bias_deg: dict[str, float], scope: str, spec: dict,
                      slots: list[dict], input_cache: dict,
                      analysis_root: Path,
-                     generated_roots: dict[str, Path] | None = None) -> tuple[dict, list[dict]]:
+                     generated_roots: dict[str, Path] | None = None, *,
+                     include_ideal: bool = True) -> tuple[dict, list[dict]]:
     data = _calibration_input(root, slot, trial, input_cache, generated_roots)
     evaluation_run = _evaluation_run_id(slots, slot["rig_group"], int(slot["repetition"]))
     selected_pairs, selected_rtk, selection_evidence = _calibration_pair_subset(data, scope)
@@ -642,43 +630,49 @@ def _calibrate_scope(root: Path, slot: dict, trial: int, yaw_case: str,
         slot["run_id"], evaluation_run, scope, camera_sensor=data["sensor"],
     )
     case_dir = _analysis_case_dir(analysis_root, slot, trial, yaw_case, scope)
-    truth_camera = _camera_truth(_attempt_dir(root, slot))
-    ideal_sensor = {
-        "schema_version": "stereo_v1_1_yaw_ideal_diagnostic_sensor_observations_v1",
-        "synthetic": True,
-        "diagnostic_only": True,
-        "runtime_sensor_claim": False,
-        "estimator_input_allowlist": ["cameras.left", "cameras.right", "shared_sensor_key"],
-        "shared_sensor_key": f"YAW_IDEAL:{slot['rig_group']}:R{int(slot['repetition']):02d}:MC{trial:03d}",
-        "cameras": {},
-    }
-    for side in ("left", "right"):
-        ideal_sensor["cameras"][side] = {
-            "optical_center_rtk_position_world_enu_m": truth_camera[side]["center"].tolist(),
-            "optical_center_rtk_covariance_world_enu_m2": np.zeros((3, 3)).tolist(),
-            "camera_imu_roll_pitch_mean_optical_rad": [0.0, 0.0],
-            "camera_imu_roll_pitch_covariance_optical_rad2": np.zeros((2, 2)).tolist(),
+    ideal_sensor={"status":"DISABLED_BY_FROZEN_PRIMARY_SCOPE","diagnostic_only":True}
+    ideal_sensor_text=_json_text(ideal_sensor)
+    ideal_rtk_path=None
+    ideal_rtk_rows=[]
+    if include_ideal:
+        truth_camera = _camera_truth(_attempt_dir(root, slot))
+        ideal_sensor = {
+            "schema_version": "stereo_v1_1_yaw_ideal_diagnostic_sensor_observations_v1",
+            "synthetic": True,
+            "diagnostic_only": True,
+            "runtime_sensor_claim": False,
+            "estimator_input_allowlist": ["cameras.left", "cameras.right", "shared_sensor_key"],
+            "shared_sensor_key": f"YAW_IDEAL:{slot['rig_group']}:R{int(slot['repetition']):02d}:MC{trial:03d}",
+            "cameras": {},
         }
-    ideal_sensor_text = _json_text(ideal_sensor)
-    ideal_rtk_path = None
-    ideal_rtk_rows = []
-    if selected_pairs:
-        attempt = _first_valid_attempt(slot)
-        ideal_rtk_path, _ideal_rtk_provenance = generate_drone_rtk(
-            root, slot["run_id"], attempt["attempt_id"], trial,
-            sigma_xyz_m=[0.0, 0.0, 0.0],
-            output_dir=case_dir / "inputs_yaw_ideal",
-            scenario_id=f"yaw_ideal_{slot['run_id'].replace('-', '_')}_{scope}",
-        )
-        exact_rtk_rows = _read_jsonl(ideal_rtk_path)
-        for pair in selected_pairs:
-            exact_measurement = _interpolate_rtk(exact_rtk_rows, pair)
-            if exact_measurement is None:
-                raise ValueError("ideal YAW_IDEAL RTK alignment lost a selected common image pair")
-            ideal_rtk_rows.append(exact_measurement)
+        for side in ("left", "right"):
+            ideal_sensor["cameras"][side] = {
+                "optical_center_rtk_position_world_enu_m": truth_camera[side]["center"].tolist(),
+                "optical_center_rtk_covariance_world_enu_m2": np.zeros((3, 3)).tolist(),
+                "camera_imu_roll_pitch_mean_optical_rad": [0.0, 0.0],
+                "camera_imu_roll_pitch_covariance_optical_rad2": np.zeros((2, 2)).tolist(),
+            }
+        ideal_sensor_text = _json_text(ideal_sensor)
+        ideal_rtk_path = None
+        ideal_rtk_rows = []
+        if selected_pairs:
+            attempt = slot["attempts"][-1]
+            ideal_rtk_path, _ideal_rtk_provenance = generate_drone_rtk(
+                root, slot["run_id"], attempt["attempt_id"], trial,
+                sigma_xyz_m=[0.0, 0.0, 0.0],
+                output_dir=case_dir / "inputs_yaw_ideal",
+                scenario_id=f"yaw_ideal_{slot['run_id'].replace('-', '_')}_{scope}",
+            )
+            exact_rtk_rows = _read_jsonl(ideal_rtk_path)
+            for pair in selected_pairs:
+                exact_measurement = _interpolate_rtk(exact_rtk_rows, pair)
+                if exact_measurement is None:
+                    raise ValueError("ideal YAW_IDEAL RTK alignment lost a selected common image pair")
+                ideal_rtk_rows.append(exact_measurement)
     saved_config = {
         **trial_config,
         "method_matrix": list(METHODS),
+        **({"yaw_ideal_diagnostic_enabled":False} if not include_ideal else {}),
         "attitude_variants": list(VARIANTS),
         "pair_selection": ("all valid science pairs with bracketed 10 Hz RTK" if scope == ALL_DATA
                            else "200 unique time-stratified pairs; no reuse or duplication"),
@@ -739,6 +733,7 @@ def _calibrate_scope(root: Path, slot: dict, trial: int, yaw_case: str,
         _write_or_verify_checksums(case_dir, "calibration_checksums.json", hashes)
         return payload, payload["results"]
 
+    primary_fit_attempts=0
     if yaw_case == GPS_YAW90_CASE and not trial_config["gps_yaw90"]["ready"]:
         reason = "GPS_YAW90 unavailable: " + trial_config["gps_yaw90"].get("failure_reason", "branch not ready")
         result_rows = [_not_run_result(method, variant, len(selected_pairs), reason, trial_config)
@@ -768,6 +763,7 @@ def _calibrate_scope(root: Path, slot: dict, trial: int, yaw_case: str,
         for method in METHODS:
             for variant in VARIANTS:
                 try:
+                    primary_fit_attempts+=1
                     result = solve_calibration(
                         method=method,
                         attitude_variant=variant,
@@ -780,35 +776,43 @@ def _calibrate_scope(root: Path, slot: dict, trial: int, yaw_case: str,
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     result = _not_run_result(method, variant, len(selected_pairs),
                                              f"{type(exc).__name__}: {exc}", solver_config)
+                if not include_ideal:
+                    result["solver_call_attempted"]=True
+                    result["optimizer_record_completed"]=bool((result.get("conditioning") or {}).get("fit_components"))
                 result["data_scope"] = scope
                 result["matched_200_requirement_met"] = scope != MATCHED_DATA or len(selected_pairs) == 200
                 result_rows.append(result)
         # YAW_IDEAL is a separate truth-assisted diagnostic, never included in
         # the RPY_IMU/YAW_ONLY main comparison. Its input source is explicitly
         # recorded and its true centers/roll/pitch never reach main estimators.
-        for method in METHODS:
-            try:
-                ideal = solve_calibration(
-                    method=method,
-                    attitude_variant="YAW_ONLY",
-                    sensor_observations=ideal_sensor,
-                    trial_config=solver_config,
-                    image_pairs=selected_pairs,
-                    intrinsics=intrinsics,
-                    drone_rtk_observations=(ideal_rtk_rows if method != "C_no_drone_rtk_joint" else None),
+        if include_ideal:
+            for method in METHODS:
+                try:
+                    ideal = solve_calibration(
+                        method=method,
+                        attitude_variant="YAW_ONLY",
+                        sensor_observations=ideal_sensor,
+                        trial_config=solver_config,
+                        image_pairs=selected_pairs,
+                        intrinsics=intrinsics,
+                        drone_rtk_observations=(ideal_rtk_rows if method != "C_no_drone_rtk_joint" else None),
+                    )
+                except (ValueError, np.linalg.LinAlgError) as exc:
+                    ideal = _not_run_result(method, "YAW_IDEAL", len(selected_pairs),
+                                            f"{type(exc).__name__}: {exc}", trial_config)
+                ideal["attitude_variant"] = "YAW_IDEAL"
+                ideal["diagnostic_only"] = True
+                ideal["diagnostic_input"] = (
+                    "true Gazebo camera centers and true roll/pitch plus exact synthetic 10 Hz drone RTK; "
+                    "separate from main noisy comparison"
                 )
-            except (ValueError, np.linalg.LinAlgError) as exc:
-                ideal = _not_run_result(method, "YAW_IDEAL", len(selected_pairs),
-                                        f"{type(exc).__name__}: {exc}", trial_config)
-            ideal["attitude_variant"] = "YAW_IDEAL"
-            ideal["diagnostic_only"] = True
-            ideal["diagnostic_input"] = (
-                "true Gazebo camera centers and true roll/pitch plus exact synthetic 10 Hz drone RTK; "
-                "separate from main noisy comparison"
-            )
-            ideal["data_scope"] = scope
-            ideal["matched_200_requirement_met"] = scope != MATCHED_DATA or len(selected_pairs) == 200
-            result_rows.append(ideal)
+                ideal["data_scope"] = scope
+                ideal["matched_200_requirement_met"] = scope != MATCHED_DATA or len(selected_pairs) == 200
+                result_rows.append(ideal)
+    if not include_ideal:
+        for row in result_rows:
+            row.setdefault("solver_call_attempted",False)
+            row.setdefault("optimizer_record_completed",False)
     payload = {
         "schema_version": "stereo_v1_1_calibration_results_bundle_v1",
         "source_run_id": slot["run_id"],
@@ -817,6 +821,7 @@ def _calibrate_scope(root: Path, slot: dict, trial: int, yaw_case: str,
         "yaw_case": yaw_case,
         "data_scope": scope,
         "results": result_rows,
+        **({"solver_fit_attempted_count":primary_fit_attempts,"planned_result_case_count":6} if not include_ideal else {}),
     }
     _write_immutable(case_dir / "calibration_results.json", payload)
     calibration_hashes = {
@@ -1109,7 +1114,7 @@ def _sensitivity_pairs(root: Path, slot: dict, scenario: dict,
 def _sensitivity_rtk_inputs(root: Path, slot: dict, pairs: list[dict],
                             scenario: dict, trial: int,
                             output_dir: Path) -> tuple[list[dict], list[dict], dict]:
-    attempt = _first_valid_attempt(slot)
+    attempt = slot["attempts"][-1]
     path, provenance_path = generate_drone_rtk(
         root, slot["run_id"], attempt["attempt_id"], trial,
         shared_bias=bool(scenario["drone_rtk_shared_bias"]),
@@ -1849,7 +1854,7 @@ def _admit_frozen_evaluation(root: Path, analysis_root: Path, run_manifest: dict
         raise RuntimeError("source protocol identity changed before V0 evaluation")
     current_attempts = {}
     for slot in current_slots:
-        attempt = _first_valid_attempt(slot)
+        attempt = slot["attempts"][-1]
         checksum = root / attempt["recording_path"] / "checksums.sha256"
         if checksum.is_file():
             current_attempts[f"{slot['run_id']}/{attempt['attempt_id']}"] = _sha256(checksum)
@@ -1883,7 +1888,9 @@ def _quaternion_matrix_xyzw(values: Iterable[float]) -> np.ndarray:
 
 
 def _camera_truth(attempt_dir: Path) -> dict:
-    payload = _read_json(attempt_dir / "camera_truth.json")["camera_payloads"]
+    source = attempt_dir / "camera_truth.json"
+    payload = _read_json(source)["camera_payloads"]
+    source_hash = _sha256(source)
     result = {}
     for side in ("left", "right"):
         camera = payload[side]
@@ -1895,6 +1902,7 @@ def _camera_truth(attempt_dir: Path) -> dict:
             "position_frame": "gazebo_world_enu:east,north,up_m",
             "orientation_frame": "optical_rdf:right,down,forward_to_world_enu",
             "source_orientation_frame": "gazebo_camera_link_flu:x_forward,y_left,z_up_to_world_enu",
+            "source_camera_truth_sha256": source_hash,
         }
     return result
 
@@ -2019,22 +2027,120 @@ def _initial_pose(sensor: dict, trial_config: dict) -> tuple[dict, dict]:
     return centers, rotations
 
 
+def _attitude_angle_fields(angles_rad) -> dict | None:
+    if angles_rad is None:
+        return None
+    angles = np.asarray(angles_rad, dtype=float)
+    if angles.shape != (3,) or not np.all(np.isfinite(angles)):
+        raise ValueError("attitude trace angles must be three finite phi/theta/psi radians")
+    return dict(zip(ATTITUDE_TRACE_COMPONENTS, (math.degrees(value) for value in angles)))
+
+
+def _attitude_fields_from_rotation(rotation) -> dict | None:
+    """Read phi/theta/psi from optical-RDF-to-world-ENU R_WC for reporting.
+
+    Heading is clockwise North→East; theta is elevation minus nominal 20°,
+    and phi is optical-forward roll in the solver's declared rotation order.
+    A vertical optical axis has no unique heading/roll split: report null.
+    This inverse is used only by the post-freeze evaluator, never the solver.
+    """
+    if rotation is None:
+        return None
+    matrix = np.asarray(rotation, dtype=float)
+    if (matrix.shape != (3, 3) or not np.all(np.isfinite(matrix))
+            or not np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-7, rtol=0)
+            or not math.isclose(float(np.linalg.det(matrix)), 1.0, abs_tol=1e-7)):
+        raise ValueError("attitude trace requires a proper optical RDF to world ENU rotation")
+    east, north, up = matrix[:, 2]
+    horizontal = math.hypot(east, north)
+    if horizontal < 1e-12:
+        return None
+    heading = math.atan2(east, north)
+    pitch = math.atan2(up, horizontal) - math.radians(20.0)
+    unrolled = rotation_world_from_optical(0.0, pitch, heading).T @ matrix
+    roll = math.atan2(float(unrolled[1, 0]), float(unrolled[0, 0]))
+    return _attitude_angle_fields([roll, pitch, heading])
+
+
+def _attitude_trace(result: dict, true_camera: dict) -> dict:
+    """Join recorded truth, actual solver start and fitted pose after freezing."""
+    method = result.get("method")
+    oracle = method == "ORACLE_true_camera_pose"
+    baseline = method == "M0_sensor_only"
+    cameras = {}
+    for side in ("left", "right"):
+        actual = _attitude_fields_from_rotation(true_camera[side]["rotation"])
+        initial = _attitude_angle_fields((result.get("initial_phi_theta_psi_rad") or {}).get(side))
+        initial_kind = "SOLVER_START" if initial is not None else "UNAVAILABLE"
+        if initial is None and not oracle:
+            initial = _attitude_fields_from_rotation((result.get("initial_R_WC") or {}).get(side))
+            if initial is not None:
+                initial_kind = "RECORDED_INITIAL_ROTATION"
+        estimated = None if oracle else _attitude_angle_fields(
+            (result.get("estimated_phi_theta_psi_rad") or {}).get(side))
+        if baseline:
+            initial = estimated or _attitude_fields_from_rotation(
+                (result.get("estimated_R_WC") or {}).get(side))
+            initial_kind = "SENSOR_ONLY_BASELINE" if initial is not None else "UNAVAILABLE"
+            estimated = None
+        elif initial is None and not oracle:
+            requested = (result.get("requested_initial_yaw_rad") or {}).get(side)
+            if requested is not None:
+                if not math.isfinite(float(requested)):
+                    raise ValueError("requested initial heading must be finite or null")
+                initial = {name: None for name in ATTITUDE_TRACE_COMPONENTS}
+                initial["yaw_heading_deg"] = math.degrees(float(requested))
+                initial_kind = "REQUESTED_NOT_EXECUTED"
+
+        def difference(values):
+            if actual is None or values is None:
+                return None
+            return {name: (math.degrees(wrap_angle(math.radians(values[name] - actual[name])))
+                           if values[name] is not None else None)
+                    for name in ATTITUDE_TRACE_COMPONENTS}
+
+        cameras[side] = {
+            "actual": actual, "initial": initial, "estimated": estimated,
+            "initial_kind": initial_kind,
+            "initial_error": difference(initial), "estimated_error": difference(estimated),
+            "actual_camera_truth_sha256": true_camera[side].get("source_camera_truth_sha256"),
+        }
+    return {
+        "schema_version": "stereo_v1_1_attitude_trace_v1",
+        "evaluation_only": True,
+        "record_kind": "ORACLE_REFERENCE" if oracle else "SENSOR_ONLY_BASELINE" if baseline else "CALIBRATION",
+        "actual_source": "recorded Gazebo camera-link FLU pose converted to optical RDF to world ENU",
+        "angle_contract": "phi optical-forward roll; theta elevation correction; psi clockwise North-to-East heading",
+        "nominal_elevation_deg": 20.0,
+        "error_contract": "stage minus actual, wrapped to [-180,180] degrees",
+        "unavailable_policy": "null means unavailable, undefined vertical-axis decomposition, or not applicable; never zero-filled",
+        "per_camera": cameras,
+    }
+
+
+def _attitude_trace_csv_values(result: dict) -> dict:
+    trace = result.get("attitude_trace") or {}
+    cameras = trace.get("per_camera", {})
+    values = {f"{side}_{stage}_{component}": ((cameras.get(side) or {}).get(stage) or {}).get(component)
+              for side in ("left", "right") for stage in ATTITUDE_TRACE_STAGES
+              for component in ATTITUDE_TRACE_COMPONENTS}
+    values["attitude_trace_record_kind"] = trace.get("record_kind")
+    values.update({f"{side}_initial_kind": (cameras.get(side) or {}).get("initial_kind")
+                   for side in ("left", "right")})
+    return values
+
+
 def _evaluation_record(result: dict, eval_run_id: str, scope: str,
                        pair_summary: dict, pairs: list[dict], true_camera: dict,
                        truth_series: GroundTruthSeries, spec: dict) -> dict:
-    calibration_run_id = result.get("calibration_run_id")
-    rig_group = result.get("rig_group") or _rig_group_from_calibration_id(calibration_run_id)
-    if rig_group != _rig_group_from_calibration_id(calibration_run_id):
-        raise ValueError("evaluation result rig group differs from calibration run identity")
     true_heading = {
-        side: float(spec["camera"]["physical_pose_groups"][rig_group][f"heading_{side}_deg"])
+        side: float(spec["camera"]["physical_pose_groups"][result.get("rig_group", "G0")][f"heading_{side}_deg"])
         for side in ("left", "right")
     }
     output = {
         "method": result["method"],
         "attitude_variant": result["attitude_variant"],
-        "rig_group": rig_group,
-        "calibration_run_id": calibration_run_id,
+        "calibration_run_id": result.get("calibration_run_id"),
         "evaluation_run_id": eval_run_id,
         "mc_seed": result.get("mc_seed"),
         "data_scope": scope,
@@ -2046,6 +2152,7 @@ def _evaluation_record(result: dict, eval_run_id: str, scope: str,
             if (result.get("estimated_R_WC") is not None
                 and result.get("estimated_phi_theta_psi_rad") is not None) else None,
         "diagnostic_only": bool(result.get("diagnostic_only", False)),
+        "attitude_trace": _attitude_trace(result, true_camera),
     }
     if result.get("estimated_R_WC") is None or result.get("fixed_camera_centers_world_m") is None:
         output.update({"evaluation_status": "NOT_EVALUATED_CALIBRATION_FAILED", "metrics": None})
@@ -2063,29 +2170,35 @@ def _evaluation_record(result: dict, eval_run_id: str, scope: str,
 
 def _v0_evaluation_inputs(root: Path, slot: dict, trial: int, scope: str,
                           cache: dict,
-                          generated_roots: dict[str, Path] | None = None) -> dict:
+                          generated_roots: dict[str, Path] | None = None, *,
+                          evaluation_scope: str = "legacy") -> dict:
+    if evaluation_scope not in ("legacy","all_science"):raise ValueError("unsupported evaluation pair policy")
+    if slot.get("collection_contract",{}).get("pipeline_mode")=="raw_only" and evaluation_scope!="all_science":
+        raise ValueError("raw supplemental validation must use all science pairs")
     attempt_dir = _attempt_dir(root, slot)
+    from campaigns.stereo_v1_1.analysis_inputs import authoritative_gt_path
     # GT and original pairs are invariant across MC and sample scope. Retain
     # only the current immutable attempt; never cache one GT copy per trial.
     key = (slot["run_id"], _attempt_id(slot))
     if cache.get("attempt_key") != key:
         cache.clear()
-        all_pairs, pair_summary = _image_pairs(root, slot)
+        all_pairs, pair_summary = _image_pairs(root, slot, (generated_roots or {}).get("observations"))
         cache.update(attempt_key=key, all_pairs=all_pairs, pair_summary=pair_summary,
-                     gt_series=GroundTruthSeries(_read_jsonl(attempt_dir / "ground_truth.jsonl")),
+                     gt_series=GroundTruthSeries(_read_jsonl(authoritative_gt_path(root,slot,(generated_roots or {}).get("ground_truth")))),
                      true_camera=_camera_truth(attempt_dir))
     all_pairs, pair_summary = cache["all_pairs"], cache["pair_summary"]
     selection_evidence = None
-    if scope == MATCHED_DATA:
+    if scope == MATCHED_DATA and evaluation_scope=="legacy":
         pairs, selection_evidence = _matched_pair_selection(all_pairs, cache)
     else:
         pairs = all_pairs
-    if scope == MATCHED_DATA and len(pairs) == 200:
+    if scope == MATCHED_DATA and evaluation_scope=="legacy" and len(pairs) == 200:
         pair_summary = {**pair_summary, "nominal_science_pair_count": 200,
                         "both_detected_science_pair_count": 200}
     sensor_path = _camera_sensor_path(root, slot, trial, (generated_roots or {}).get("camera"))
     return {"pairs": pairs, "all_pairs": all_pairs, "pair_summary": pair_summary,
-            "matched_200_met": scope != MATCHED_DATA or len(pairs) == 200,
+            "matched_200_met": evaluation_scope=="all_science" or scope != MATCHED_DATA or len(pairs) == 200,
+            "evaluation_pair_scope":evaluation_scope,
             "matched_200_selection": selection_evidence,
             "gt_series": cache["gt_series"], "sensor": _read_json(sensor_path),
             "sensor_path": sensor_path, "true_camera": cache["true_camera"],
@@ -2095,7 +2208,9 @@ def _v0_evaluation_inputs(root: Path, slot: dict, trial: int, scope: str,
 def _evaluate_calibration_batch(root: Path, slots: list[dict], batch: dict,
                                 eval_cache: dict, spec: dict,
                                 analysis_root: Path,
-                                generated_roots: dict[str, Path] | None = None) -> dict:
+                                generated_roots: dict[str, Path] | None = None, *,
+                                evaluation_scope: str = "legacy",
+                                include_reference_controls: bool = True) -> dict:
     calibration_slot = _slot_by_id(slots, batch["run_id"])
     trial, yaw_case, scope = batch["trial_index"], batch["yaw_case"], batch["data_scope"]
     evaluation_run_id = _evaluation_run_id(slots, calibration_slot["rig_group"],
@@ -2125,7 +2240,7 @@ def _evaluate_calibration_batch(root: Path, slots: list[dict], batch: dict,
         _write_or_verify_checksums(case_dir, "result_checksums.json", combined)
         return saved
     eval_data = _v0_evaluation_inputs(
-        root, evaluation_slot, trial, scope, eval_cache, generated_roots,
+        root, evaluation_slot, trial, scope, eval_cache, generated_roots, evaluation_scope=evaluation_scope,
     )
     if not eval_data["matched_200_met"]:
         status = {
@@ -2170,48 +2285,49 @@ def _evaluate_calibration_batch(root: Path, slots: list[dict], batch: dict,
             eval_data["pairs"], true_camera, eval_data["gt_series"], spec,
         ))
 
-    # M0 uses the measured camera RTK/IMU and initialized yaw without fitting.
-    trial_config_path = case_dir / "trial_config.json"
-    trial_config = _read_json(trial_config_path)
-    yaw_ready = trial_config.get("gps_yaw90", {}).get("ready", True)
-    initial_centers, initial_rotations = (_initial_pose(eval_data["sensor"], trial_config)
-                                          if yaw_ready else (None, None))
-    initial = {
-        "method": "M0_sensor_only", "attitude_variant": "INITIAL",
-        "camera_dof": 0, "latent_dof": 0,
-        "fixed_camera_centers_world_m": initial_centers,
-        "estimated_R_WC": ({side: rotation.tolist() for side, rotation in initial_rotations.items()}
-                           if initial_rotations is not None else None),
-        "estimated_phi_theta_psi_rad": ({
-            side: [*eval_data["sensor"]["cameras"][side]["camera_imu_roll_pitch_mean_optical_rad"],
-                  trial_config["initial_yaw_rad"][side]] for side in ("left", "right")
-        } if yaw_ready else None),
-        "convergence_status": "INITIAL_SENSOR_VALUES" if yaw_ready else "GPS_YAW90_UNAVAILABLE",
-        "failure_reason": trial_config.get("gps_yaw90", {}).get("failure_reason"),
-        "calibration_run_id": calibration_slot["run_id"], "mc_seed": trial,
-        "rig_group": calibration_slot["rig_group"],
-    }
-    results.append(_evaluation_record(initial, evaluation_run_id, scope,
-                                      eval_data["pair_summary"], eval_data["pairs"],
-                                      true_camera, eval_data["gt_series"], spec))
+    if include_reference_controls:
+        # M0 uses the measured camera RTK/IMU and initialized yaw without fitting.
+        trial_config_path = case_dir / "trial_config.json"
+        trial_config = _read_json(trial_config_path)
+        yaw_ready = trial_config.get("gps_yaw90", {}).get("ready", True)
+        initial_centers, initial_rotations = (_initial_pose(eval_data["sensor"], trial_config)
+                                              if yaw_ready else (None, None))
+        initial = {
+            "method": "M0_sensor_only", "attitude_variant": "INITIAL",
+            "camera_dof": 0, "latent_dof": 0,
+            "fixed_camera_centers_world_m": initial_centers,
+            "estimated_R_WC": ({side: rotation.tolist() for side, rotation in initial_rotations.items()}
+                               if initial_rotations is not None else None),
+            "estimated_phi_theta_psi_rad": ({
+                side: [*eval_data["sensor"]["cameras"][side]["camera_imu_roll_pitch_mean_optical_rad"],
+                      trial_config["initial_yaw_rad"][side]] for side in ("left", "right")
+            } if yaw_ready else None),
+            "convergence_status": "INITIAL_SENSOR_VALUES" if yaw_ready else "GPS_YAW90_UNAVAILABLE",
+            "failure_reason": trial_config.get("gps_yaw90", {}).get("failure_reason"),
+            "calibration_run_id": calibration_slot["run_id"], "mc_seed": trial,
+            "rig_group": calibration_slot["rig_group"],
+        }
+        results.append(_evaluation_record(initial, evaluation_run_id, scope,
+                                          eval_data["pair_summary"], eval_data["pairs"],
+                                          true_camera, eval_data["gt_series"], spec))
 
-    # ORACLE is a geometric reference, not a fitted calibration method.
-    oracle = {
-        "method": "ORACLE_true_camera_pose", "attitude_variant": "ORACLE",
-        "camera_dof": 0, "latent_dof": 0,
-        "fixed_camera_centers_world_m": {side: true_camera[side]["center"].tolist()
-                                          for side in ("left", "right")},
-        "estimated_R_WC": {side: true_camera[side]["rotation"].tolist()
-                           for side in ("left", "right")},
-        "estimated_phi_theta_psi_rad": None,
-        "convergence_status": "REFERENCE_ONLY_NOT_A_CALIBRATION_ALGORITHM",
-        "calibration_run_id": calibration_slot["run_id"], "mc_seed": trial,
-        "rig_group": calibration_slot["rig_group"],
-        "diagnostic_only": True,
-    }
-    results.append(_evaluation_record(oracle, evaluation_run_id, scope,
-                                      eval_data["pair_summary"], eval_data["pairs"],
-                                      true_camera, eval_data["gt_series"], spec))
+        # ORACLE is a geometric reference, not a fitted calibration method.
+        oracle = {
+            "method": "ORACLE_true_camera_pose", "attitude_variant": "ORACLE",
+            "camera_dof": 0, "latent_dof": 0,
+            "fixed_camera_centers_world_m": {side: true_camera[side]["center"].tolist()
+                                              for side in ("left", "right")},
+            "estimated_R_WC": {side: true_camera[side]["rotation"].tolist()
+                               for side in ("left", "right")},
+            "estimated_phi_theta_psi_rad": None,
+            "convergence_status": "REFERENCE_ONLY_NOT_A_CALIBRATION_ALGORITHM",
+            "calibration_run_id": calibration_slot["run_id"], "mc_seed": trial,
+            "rig_group": calibration_slot["rig_group"],
+            "diagnostic_only": True,
+        }
+        results.append(_evaluation_record(oracle, evaluation_run_id, scope,
+                                          eval_data["pair_summary"], eval_data["pairs"],
+                                          true_camera, eval_data["gt_series"], spec))
 
     payload = {
         "schema_version": "stereo_v1_1_evaluation_results_v1",
@@ -2225,6 +2341,7 @@ def _evaluate_calibration_batch(root: Path, slots: list[dict], batch: dict,
         "freeze_sha256": freeze_hash,
         "v0_recalibration_performed": False,
         "results": results,
+        **({"evaluation_pair_scope":"all_science", "reference_controls_enabled":False} if evaluation_scope=="all_science" and not include_reference_controls else {}),
     }
     _write_immutable(case_dir / "evaluation_results.json", payload)
     evaluation_hashes = {
@@ -2410,21 +2527,14 @@ def _summarize_evaluations(evaluation_payloads: Iterable[dict]) -> dict:
     result_count = main_count = 0
     for payload in evaluation_payloads:
         for result in payload.get("calibration_results", []):
-            calibration_run_id = result.get("calibration_run_id") or payload.get("calibration_run_id")
-            rig_group = _rig_group_from_calibration_id(calibration_run_id)
-            key = f"{rig_group}__{result.get('method')}__{result.get('attitude_variant')}"
+            key = f"{result.get('method')}__{result.get('attitude_variant')}"
             convergence[key][str(result.get("convergence_status"))] += 1
         for row in payload.get("results", []):
             result_count += 1
             if row.get("attitude_variant") not in VARIANTS or row.get("method") not in METHODS:
                 continue
             main_count += 1
-            rig_group = row.get("rig_group") or _rig_group_from_calibration_id(
-                row.get("calibration_run_id")
-            )
-            if rig_group != _rig_group_from_calibration_id(row.get("calibration_run_id")):
-                raise ValueError("evaluation summary rig group differs from calibration run identity")
-            key = (rig_group, row.get("data_scope"), row.get("method"), row.get("attitude_variant"))
+            key = (row.get("data_scope"), row.get("method"), row.get("attitude_variant"))
             group = grouped.setdefault(key, {"count": 0, "calibration_ids": set(),
                 "evaluation_ids": set(), "trials": set(),
                 **{name: _Mean() for name in ("rmse", "p95", "detect", "valid")}})
@@ -2438,10 +2548,9 @@ def _summarize_evaluations(evaluation_payloads: Iterable[dict]) -> dict:
                                   ("detection_rate", "detect"), ("valid_measurement_rate", "valid")):
                 group[target].add(metrics.get(field))
     summary_rows = []
-    for (rig_group, scope, method, variant), group in sorted(grouped.items()):
+    for (scope, method, variant), group in sorted(grouped.items()):
         summary_rows.append({
-            "rig_group": rig_group, "data_scope": scope, "method": method,
-            "attitude_variant": variant,
+            "data_scope": scope, "method": method, "attitude_variant": variant,
             "evaluation_case_count": group["count"],
             "source_calibration_run_count": len(group["calibration_ids"]),
             "source_evaluation_run_count": len(group["evaluation_ids"]),
@@ -2468,13 +2577,13 @@ def _summarize_evaluations(evaluation_payloads: Iterable[dict]) -> dict:
             "unit": "offline method/variant cases; not independent physical flights",
         }
     return {
-        "schema_version": "stereo_v1_1_analysis_summary_v2",
+        "schema_version": "stereo_v1_1_analysis_summary_v1",
         "evaluation_result_count": result_count,
         "main_comparison_result_count": main_count,
         "main_comparison_summary": summary_rows,
         "calibration_convergence_counts": {key: dict(value) for key, value in convergence.items()},
         "calibration_convergence_rates": convergence_rates,
-        "aggregation_scope": "Main comparison means are grouped by rig_group/data_scope/method/attitude_variant; calibration convergence counts are grouped by rig_group/method/attitude_variant. MC cases and raw source-run identities are counted separately. G0 and G1 are not pooled. No frame or stochastic-flight independence claim.",
+        "aggregation_scope": "Means over available case metrics; MC cases and raw source-run identities are counted separately. No frame or stochastic-flight independence claim.",
         "position_metrics_status": "V0 errors were opened after analysis freeze",
         "methodology": "analysis_methodology.md",
     }
@@ -2487,7 +2596,6 @@ def _iter_metric_rows(evaluation_payloads, kind):
             metrics = result.get("metrics") or {}
             if kind == "calibration":
                 yield {
-                    "rig_group": _rig_group_from_calibration_id(payload["calibration_run_id"]),
                     "calibration_run_id": payload["calibration_run_id"],
                     "evaluation_run_id": payload["evaluation_run_id"],
                     "trial_index": payload["trial_index"], "yaw_case": payload["yaw_case"],
@@ -2499,8 +2607,6 @@ def _iter_metric_rows(evaluation_payloads, kind):
                 }
             else:
                 yield {
-                    "rig_group": (result.get("rig_group")
-                                  or _rig_group_from_calibration_id(result.get("calibration_run_id"))),
                     "calibration_run_id": result.get("calibration_run_id"),
                     "evaluation_run_id": result.get("evaluation_run_id"),
                     "trial_index": result.get("mc_seed"), "yaw_case": payload["yaw_case"],
@@ -2514,6 +2620,7 @@ def _iter_metric_rows(evaluation_payloads, kind):
                     "vertical_up_rmse_m": (metrics.get("axis_rmse_m") or {}).get("vertical_up"),
                     "position_3d_rmse_m": metrics.get("position_3d_rmse_m"),
                     "position_3d_p95_m": metrics.get("position_3d_p95_m"),
+                    **_attitude_trace_csv_values(result),
                 }
 
 
@@ -2570,11 +2677,11 @@ def _analyze_locked(output_root: Path, mc_trials: int = 100,
         if (root / name).is_file()
     }
     source_attempt_checksums = {
-        f"{slot['run_id']}/{_first_valid_attempt(slot)['attempt_id']}": _sha256(
-            root / _first_valid_attempt(slot)["recording_path"] / "checksums.sha256"
+        f"{slot['run_id']}/{slot['attempts'][-1]['attempt_id']}": _sha256(
+            root / slot["attempts"][-1]["recording_path"] / "checksums.sha256"
         )
         for slot in slots
-        if (root / _first_valid_attempt(slot)["recording_path"] / "checksums.sha256").is_file()
+        if (root / slot["attempts"][-1]["recording_path"] / "checksums.sha256").is_file()
     }
     source_identity = {
         "input_root_identity": _input_root_identity(root, output_root),
@@ -2702,8 +2809,6 @@ def _analyze_locked(output_root: Path, mc_trials: int = 100,
             "A's RTK uncertainty is propagated through a first-order pixel covariance approximation.",
             "C may be rank-deficient; its result is preserved without adding a hidden yaw or trajectory prior.",
             "No numeric pass threshold is defined by the protocol.",
-            protocol["split_policy"]["limitation"],
-            "G0 primary comparisons and G1 nominal-zero results are summarized separately; they are not pooled.",
         ],
     })
     _write_immutable(analysis_root / "analysis_summary.json", summary)
@@ -2713,14 +2818,14 @@ def _analyze_locked(output_root: Path, mc_trials: int = 100,
         "storage_contract": "immutable case JSON owns results; index retains identities, relative paths and verified hashes",
         "batches": [dict(row) for row in batches],
     })
-    calibration_fields = ["rig_group", "calibration_run_id", "evaluation_run_id", "trial_index", "yaw_case",
+    calibration_fields = ["calibration_run_id", "evaluation_run_id", "trial_index", "yaw_case",
                           "data_scope", "method", "attitude_variant", "camera_dof", "latent_dof",
                           "convergence_status", "condition_number"]
-    evaluation_fields = ["rig_group", "calibration_run_id", "evaluation_run_id", "trial_index", "yaw_case",
+    evaluation_fields = ["calibration_run_id", "evaluation_run_id", "trial_index", "yaw_case",
                          "data_scope", "method", "attitude_variant", "evaluation_status",
                          "detection_rate", "valid_measurement_rate", "lateral_east_rmse_m",
                          "forward_north_rmse_m", "vertical_up_rmse_m", "position_3d_rmse_m",
-                         "position_3d_p95_m"]
+                         "position_3d_p95_m", *ATTITUDE_TRACE_CSV_FIELDS]
     for filename, fields, kind in (("calibration_metrics.csv", calibration_fields, "calibration"),
                                     ("evaluation_metrics.csv", evaluation_fields, "evaluation")):
         for family, prefix in (("existing_yaw", ""), ("gps_yaw90", "gps_yaw90_")):

@@ -44,7 +44,9 @@ Automatic workbook checkpoints, Stop and late results update their original run 
 Start captures its clocks before optional readiness work; queued camera startup and retries retain
 that identity. Normal shutdown records an end boundary; interrupted histories stay read-only.
 
-`Find network` is a read-only contextual command that inventories physical NIC identity,
+Pixhawk `Find network` sends GCS heartbeats on Wi-Fi and checks PX4 identity.
+Assigning a Wi-Fi row saves the selected P1/P2 relay URL and transport without an OS transaction.
+The wired discovery path inventories physical NIC identity,
 address/carrier and route evidence. `Assign Camera NIC/P1/P2` is a separate explicit mutation:
 native before/after confirmation -> OS authorization -> target-first app-owned NetworkManager delta
 -> dual readback -> role-scoped source cleanup -> `PRESS CONNECT`. Pixhawk owners never reconnect
@@ -87,7 +89,7 @@ Telemetry Radio and Ethernet are per-board selections. Transport selection, endp
 device return, startup flags and recovery actions cannot open a link; only explicit `Connect` can.
 Persistent `MAV_2_*` setup is a separate manual command and is never a first-heartbeat side effect.
 
-`Find USB` and `Find network` are mutually exclusive read-only Discovery commands. An accepted
+`Find USB` and `Find network` are mutually exclusive Discovery commands. An accepted
 command clears the previous transient candidate snapshot before starting and publishes only its
 new result. A duplicate/concurrent request is rejected without clearing the active snapshot.
 Discovery never changes saved endpoints, NIC assignments, settings, or connection owners.

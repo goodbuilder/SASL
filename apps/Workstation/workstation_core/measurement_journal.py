@@ -15,7 +15,7 @@ from typing import Any, Iterator
 from Workstation.workstation_core.measurement_data_store import STREAM_PATHS
 from Workstation.workstation_core.measurement_record import (
     DetectionRow, EventRow, MeasurementRecord, MethodResultRow,
-    RECORD_STATE_STOPPED, telemetry_sheet_for,
+    RECORD_STATE_STOPPED, telemetry_sheet_for, _method_result_key, _solver_fields,
 )
 
 
@@ -97,6 +97,14 @@ def load_measurement_record(journal_path: Path) -> MeasurementRecord:
                 not_attempted=payload.get("not_attempted", {}),
                 method_evidence=payload.get("method_evidence"),
                 submitted_monotonic_ns=payload.get("submitted_monotonic_ns"),
+                **({"submitted_requests": payload["submitted_requests"]}
+                   if "submitted_requests" in payload else {}),
+            )
+        elif kind == "solver_selection":
+            record.set_selected_solver(
+                method_id=str(payload.get("method_id") or ""),
+                solver_id=str(payload.get("solver_id") or ""),
+                solver_config_id=str(payload.get("solver_config_id") or ""),
             )
         elif kind == "outcome":
             record.note_outcome(payload)
@@ -121,7 +129,7 @@ def load_measurement_record(journal_path: Path) -> MeasurementRecord:
         elif kind == "fail_pending":
             for raw in payload.get("rows", ()):
                 row = MethodResultRow(**raw)
-                record._method_results[(row.pair_id, row.method_id)] = row
+                record._method_results[_method_result_key(row.pair_id, row.method_id, _solver_fields(row))] = row
             if payload.get("event"):
                 record._events.append(EventRow(**payload["event"]))
             record.refresh_state()

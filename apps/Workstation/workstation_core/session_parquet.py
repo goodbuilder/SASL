@@ -46,6 +46,7 @@ CAMERA_TIMELINE_FILENAME = "camera_timeline.parquet"
 PX4_TIMELINE_FILENAME = "pixhawk_timeline.parquet"
 GNSS_BASE_TIMELINE_FILENAME = "gnss_base_timeline.parquet"
 GEOMETRY_COMPARISON_FILENAME = "geometry_comparison.parquet"
+SOLVER_RESULTS_FILENAME = "solver_results.parquet"
 
 
 class ParquetFinalizationError(OSError):
@@ -91,13 +92,14 @@ class ParquetArtifactMetadata:
 
 @dataclass(frozen=True)
 class SessionParquetArtifacts:
-    """The five typed artifacts produced for one finalized measurement."""
+    """Standard typed artifacts plus the optional solver execution table."""
 
     measurement_pairs: ParquetArtifactMetadata
     camera_timeline: ParquetArtifactMetadata
     pixhawk_timeline: ParquetArtifactMetadata
     gnss_base_timeline: ParquetArtifactMetadata
     geometry_comparison: ParquetArtifactMetadata
+    solver_results: ParquetArtifactMetadata | None = None
 
     def to_mapping(self, *, relative_to: Path | None = None) -> dict[str, object]:
         return {
@@ -106,6 +108,8 @@ class SessionParquetArtifacts:
             "pixhawk_timeline": self.pixhawk_timeline.to_mapping(relative_to=relative_to),
             "gnss_base_timeline": self.gnss_base_timeline.to_mapping(relative_to=relative_to),
             "geometry_comparison": self.geometry_comparison.to_mapping(relative_to=relative_to),
+            **({"solver_results": self.solver_results.to_mapping(relative_to=relative_to)}
+               if self.solver_results is not None else {}),
         }
 
 
@@ -273,6 +277,21 @@ def _required_string(value: object, name: str) -> str:
     if result is None or not result.strip():
         raise ValueError(f"{name} is required")
     return result
+
+
+def _solver_reason(value: object, name: str) -> str | None:
+    if isinstance(value, (list, tuple)):
+        if any(not isinstance(item, str) for item in value):
+            raise ValueError(f"{name} reasons must be strings")
+        return "; ".join(value)
+    return _as_string(value, name)
+
+
+def _solver_target_range(value: object, name: str) -> float | None:
+    if isinstance(value, Mapping):
+        triangulated = value.get("triangulated")
+        value = triangulated.get("range_m") if isinstance(triangulated, Mapping) else None
+    return _as_float(value, name)
 
 
 def _column(
@@ -625,6 +644,34 @@ GEOMETRY_COMPARISON = _DatasetSpec(
 )
 
 
+SOLVER_RESULTS = _DatasetSpec(
+    key="solver_results",
+    role="solver_results_parquet",
+    schema_id="workstation-solver-results-parquet-v1",
+    columns=(
+        _column("record_kind", TEXT, _required_string, nullable=False),
+        _column("measurement_id", TEXT, _as_string),
+        _column("batch_id", TEXT, _as_string),
+        _column("solver_run_id", TEXT, _as_string),
+        _column("pair_id", TEXT, _as_string),
+        _column("pair_sequence", I64, _as_int),
+        _column("geometry_sha256", TEXT, _as_string),
+        _column("method_evaluation_sha256", TEXT, _as_string),
+        _column("method_id", TEXT, _as_string),
+        _column("solver_id", TEXT, _as_string),
+        _column("solver_config_id", TEXT, _as_string),
+        _column("observation_set_id", TEXT, _as_string),
+        _column("pose_solution_id", TEXT, _as_string),
+        _column("status", TEXT, _required_string, nullable=False),
+        _column("reason", TEXT, _solver_reason, aliases=("reasons",)),
+        _column("target_range_m", F64, _solver_target_range, aliases=("result",), unit="m"),
+        _column("execution_ms", F64, _as_float, aliases=("duration_ms", "evaluation_duration_ms"), unit="ms"),
+        _column("started_monotonic_ns", I64, _as_int, unit="ns"),
+        _column("completed_monotonic_ns", I64, _as_int, unit="ns"),
+    ),
+)
+
+
 _SPECS = {
     spec.key: spec
     for spec in (
@@ -633,6 +680,7 @@ _SPECS = {
         PX4_TIMELINE,
         GNSS_BASE_TIMELINE,
         GEOMETRY_COMPARISON,
+        SOLVER_RESULTS,
     )
 }
 
@@ -923,6 +971,36 @@ def finalize_geometry_comparison(
     return _atomic_write(output, rows, GEOMETRY_COMPARISON)
 
 
+def finalize_solver_results(
+    output: Path,
+    solver_run_rows: Iterable[Mapping[str, object]],
+    *,
+    solver_evaluation_rows: Iterable[Mapping[str, object]] = (),
+) -> ParquetArtifactMetadata:
+    """Project pose-computation and target-measurement records losslessly.
+
+    This dataset does not claim that a successful pose computation is a
+    successful target measurement. A distinct record_kind makes that
+    boundary explicit in every row.
+    """
+    def records():
+        for row in solver_run_rows:
+            if not isinstance(row, Mapping):
+                raise TypeError("solver run rows must be mappings")
+            if row.get("record_kind", "pose_solver_run") != "pose_solver_run":
+                raise ValueError("solver result record_kind must be pose_solver_run")
+            if not isinstance(row.get("solver_run_id"), str) or not row["solver_run_id"].strip():
+                raise ValueError("pose solver run requires solver_run_id")
+            yield {**row, "record_kind": "pose_solver_run"}
+        for row in solver_evaluation_rows:
+            if not isinstance(row, Mapping):
+                raise TypeError("solver evaluation rows must be mappings")
+            if row.get("record_kind", "target_measurement") != "target_measurement":
+                raise ValueError("solver evaluation record_kind must be target_measurement")
+            yield {**row, "record_kind": "target_measurement"}
+    return _atomic_write(output, records(), SOLVER_RESULTS)
+
+
 def finalize_session_parquet_artifacts(
     output_dir: Path,
     *,
@@ -931,10 +1009,12 @@ def finalize_session_parquet_artifacts(
     px4_rows: Mapping[str, Iterable[Mapping[str, object]]],
     gnss_base_rows: Iterable[Mapping[str, object]] = (),
     geometry_comparison_rows: Iterable[Mapping[str, object]] = (),
+    solver_run_rows: Iterable[Mapping[str, object]] | None = None,
+    solver_evaluation_rows: Iterable[Mapping[str, object]] = (),
 ) -> SessionParquetArtifacts:
-    """Finalize the standard five Parquet artifacts below ``output_dir``.
+    """Finalize standard Parquet artifacts and optional solver execution rows.
 
-    Each file is independently atomic.  Callers that require an all-five-files
+    Each file is independently atomic.  Callers that require an all-files
     transaction should invoke this function inside their existing generation
     staging directory and atomically publish that generation afterwards.
     """
@@ -960,6 +1040,11 @@ def finalize_session_parquet_artifacts(
         geometry_comparison=finalize_geometry_comparison(
             output_dir / GEOMETRY_COMPARISON_FILENAME,
             geometry_comparison_rows,
+        ),
+        solver_results=(
+            finalize_solver_results(output_dir / SOLVER_RESULTS_FILENAME, solver_run_rows,
+                                    solver_evaluation_rows=solver_evaluation_rows)
+            if solver_run_rows is not None else None
         ),
     )
 
@@ -1005,6 +1090,7 @@ def iter_lossless_rows(
 __all__ = [
     "CAMERA_TIMELINE_FILENAME",
     "GEOMETRY_COMPARISON_FILENAME",
+    "SOLVER_RESULTS_FILENAME",
     "GNSS_BASE_TIMELINE_FILENAME",
     "MEASUREMENT_PAIRS_FILENAME",
     "PARQUET_FORMAT_VERSION",
@@ -1015,6 +1101,7 @@ __all__ = [
     "SessionParquetArtifacts",
     "finalize_camera_timeline",
     "finalize_geometry_comparison",
+    "finalize_solver_results",
     "finalize_gnss_base_timeline",
     "finalize_measurement_pairs",
     "finalize_px4_timeline",

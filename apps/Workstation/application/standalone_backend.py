@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from collections.abc import Mapping
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -21,6 +22,90 @@ class StandalonePanelBackend(QtCore.QObject):
         super().__init__(parent)
         self.panel = panel
         self.evidence = EvidenceAdapter(panel)
+        self._gcs_tx = None
+        self._gcs_history_errors = 0
+
+        self._gcs_test = None
+        self._gcs_test_timer = QtCore.QTimer(self)
+        self._gcs_test_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self._gcs_test_timer.timeout.connect(self._send_gcs_test)
+
+    def start_gcs_test(self, settings, *, repeat):
+        from Workstation.measurement.gcs_simulation import GcsTestSession
+
+        if self._gcs_tx is not None or self._gcs_test is not None:
+            raise RuntimeError("Stop the current transmission first")
+        self._gcs_test = GcsTestSession(settings)
+        try:
+            self._send_gcs_test()
+            result = self._gcs_test.snapshot()
+            if repeat:
+                self._gcs_test_timer.start(round(1000 / settings.rate_hz))
+            return result
+        finally:
+            if not self._gcs_test_timer.isActive():
+                self.stop_gcs_tx()
+
+    def _send_gcs_test(self):
+        session = self._gcs_test
+        if session is None:
+            return
+        row = None
+        if session.settings.source == "pixhawk":
+            subscriber = getattr(self.panel, "mavlink_pixhawk", None)
+            reader = getattr(subscriber, "drone_global_position", None)
+            if callable(reader):
+                try:
+                    row = reader()
+                except (KeyError, RuntimeError, ValueError, OSError):
+                    row = None
+        session.tick(row)
+
+    def start_gcs_tx(self, destination):
+        from Workstation.measurement.gcs import GcsTransmitter
+
+        if self._gcs_tx is not None or self._gcs_test is not None:
+            raise RuntimeError("Stop TX before changing the GCS destination")
+        self._gcs_tx = GcsTransmitter(destination)
+        self._gcs_history_errors = 0
+        self.panel._gcs_live_pair_observer = self._submit_gcs_pair
+
+    def _submit_gcs_pair(self, frozen):
+        if self._gcs_tx is not None:
+            self._gcs_tx.submit(frozen, bool(getattr(self.panel, "distance_recording_enabled", False)))
+
+    def gcs_tx_snapshot(self):
+        if self._gcs_test is not None:
+            return self._gcs_test.snapshot()
+        if self._gcs_tx is None:
+            return {}
+        for event in self._gcs_tx.drain_events():
+            try:
+                accepted = self.panel.append_workstation_data("events", {
+                    "event_type": "gcs_udp_sent", "source": "gcs",
+                    "coordinate_contract": "WGS84 lat/lon deg, EGM96 MSL m, Unix ms",
+                    "measurement_id": event["measurement_id"], "payload": event,
+                }, priority=True)
+            except Exception:
+                accepted = False
+            if not accepted:
+                self._gcs_history_errors += 1
+        return {**self._gcs_tx.snapshot(), "history_errors": self._gcs_history_errors}
+
+    def stop_gcs_tx(self):
+        if self._gcs_test is not None:
+            self._gcs_test_timer.stop()
+            self._gcs_test.stop()
+            final = self._gcs_test.snapshot()
+            self._gcs_test = None
+            return final
+        if self._gcs_tx is None:
+            return {}
+        self.panel._gcs_live_pair_observer = None
+        self._gcs_tx.stop()
+        final = self.gcs_tx_snapshot()
+        self._gcs_tx = None
+        return final
 
     @property
     def owner_widget(self) -> QtWidgets.QWidget:
@@ -83,6 +168,25 @@ class StandalonePanelBackend(QtCore.QObject):
         from Workstation.controllers.alignment_rt_controller import alignment_live_rt_snapshot
 
         return alignment_live_rt_snapshot(self.panel)
+
+    def alignment_rt_comparison_snapshot(self) -> Any:
+        """Join independent live and frozen read models without triggering work."""
+        from Workstation.optical_pose.rt_comparison import tag_live_rows
+        rows, errors = [], {}
+        try:
+            rows.extend(tag_live_rows(self.alignment_live_rt_snapshot()))
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+            errors['LIVE'] = str(exc)
+        try:
+            frozen = self._call('workstation_optical_pose_rt_comparison')
+            frozen_rows = frozen.get('rows') if isinstance(frozen, Mapping) else None
+            if not isinstance(frozen_rows, (tuple, list)) or any(not isinstance(row, Mapping) for row in frozen_rows):
+                raise ValueError('invalid frozen R,t snapshot rows')
+            rows.extend(frozen_rows)
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            errors['FROZEN'] = str(exc)
+        return {'schema': 'alignment-rt-comparison-v1', 'rows': rows,
+                'source_errors': errors}
 
     def apply_baseline_yaw90_settings(self, payload: dict[str, object], *, persist: bool = False) -> Any:
         return self._call("apply_baseline_yaw90_settings", dict(payload), persist=persist)
@@ -159,6 +263,18 @@ class StandalonePanelBackend(QtCore.QObject):
 
     def optical_pose_import_terrain(self, payload: dict[str, object]) -> Any:
         return self._call("import_workstation_optical_pose_terrain", dict(payload))
+
+    def select_measurement_solver(self, payload: dict[str, object]) -> Any:
+        return self._call("select_workstation_measurement_solver", dict(payload))
+
+    def optical_pose_prepare_solver_batch(self, payload: dict[str, object]) -> Any:
+        return self._call("prepare_workstation_optical_pose_solver_batch", dict(payload))
+
+    def optical_pose_abort_solver_batch(self, payload: dict[str, object]) -> Any:
+        return self._call("abort_workstation_optical_pose_solver_batch", dict(payload))
+
+    def optical_pose_commit_solver_run(self, result: object) -> Any:
+        return self._call("commit_workstation_optical_pose_solver_run", result)
 
     def optical_pose_solve_horizon(self, payload: dict[str, object]) -> Any:
         return self._call("solve_workstation_optical_pose_horizon", dict(payload))
@@ -833,6 +949,7 @@ class StandalonePanelBackend(QtCore.QObject):
         return "\n".join(lines) or "No FTP activity yet."
 
     def shutdown_for_close(self) -> bool:
+        self.stop_gcs_tx()
         method = getattr(self.panel, "shutdown_for_close", None)
         if callable(method):
             return bool(method())

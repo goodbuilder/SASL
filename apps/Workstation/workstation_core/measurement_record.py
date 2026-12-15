@@ -16,6 +16,7 @@ recorded as events and the Measurement continues.
 from __future__ import annotations
 
 import re
+import copy
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -32,6 +33,7 @@ from Workstation.workstation_core.measurement_artifacts import (
 
 STATUS_NOT_ATTEMPTED = "N/A"
 STATUS_PENDING = "PENDING"
+_SOLVER_FIELDS = ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "batch_id", "pose_solution_id")
 RECORD_STATE_RUNNING = "RUNNING"
 RECORD_STATE_STOPPED_DRAINING = "STOPPED_DRAINING"
 RECORD_STATE_STOPPED = "STOPPED"
@@ -47,6 +49,7 @@ METHOD_SHEET_NAMES: Mapping[str, str] = {
     "combined_hybrid": "17_Combined",
     "pixhawk_rp_gps_baseline_yaw": "18_Pixhawk_RP_GPS_Yaw",
     "cloud_gnss": "19_Cloud_GNSS",
+    "drone_gnss_calibrated": "20_Drone_GNSS_Cal",
 }
 
 _PX4_GROUP_BY_SAMPLE_TYPE: Mapping[str, str] = {
@@ -207,6 +210,23 @@ class MethodResultRow:
     outcome: dict[str, Any] | None = None
     derived: dict[str, Any] | None = None
     submitted_monotonic_ns: int | None = None
+    solver_id: str = ""
+    solver_config_id: str = ""
+    solver_run_id: str = ""
+    observation_set_id: str = ""
+    batch_id: str = ""
+    pose_solution_id: str = ""
+
+
+def _solver_fields(value: Mapping[str, Any] | MethodResultRow) -> dict[str, str]:
+    values = value if isinstance(value, Mapping) else vars(value)
+    return {name: str(values.get(name) or "") for name in _SOLVER_FIELDS}
+
+
+def _method_result_key(pair_id: str, method_id: str, identity: Mapping[str, str]) -> tuple[str, ...]:
+    if any(identity.get(name) for name in ("solver_id", "solver_config_id", "solver_run_id")):
+        return (pair_id, method_id, identity["solver_id"], identity["solver_config_id"], identity["solver_run_id"])
+    return (pair_id, method_id)
 
 
 @dataclass
@@ -274,6 +294,8 @@ class MeasurementRecord:
         self.stopped_monotonic_ns: int | None = None
         self.state = RECORD_STATE_RUNNING
         self.selected_method_id = ""
+        self.selected_solver_id = ""
+        self.selected_solver_config_id = ""
         self.metadata: dict[str, Any] = dict(metadata or {})
         self.calibration: dict[str, Any] = dict(calibration or {})
         self._journal_sink = journal_sink
@@ -297,7 +319,7 @@ class MeasurementRecord:
         self._detections: dict[str, list[DetectionRow]] = {"left": [], "right": []}
         self._detection_index: dict[str, DetectionRow] = {}
         self._pairs: dict[str, PairRow] = {}
-        self._method_results: dict[tuple[str, str], MethodResultRow] = {}
+        self._method_results: dict[tuple[str, ...], MethodResultRow] = {}
         self._comparison_participants: set[str] = set()
         self._comparison_latest_pair_id = ""
         self._telemetry: dict[str, list[dict[str, Any]]] = {}
@@ -329,6 +351,26 @@ class MeasurementRecord:
 
     def _bump(self) -> None:
         self._revision += 1
+
+    def set_selected_solver(self, *, method_id: str, solver_id: str, solver_config_id: str) -> None:
+        """Record the operator's exact representative without choosing a run."""
+        if method_id not in MEASUREMENT_METHOD_IDS:
+            raise ValueError(f"unknown measurement method: {method_id}")
+        for name, value in (("solver_id", solver_id), ("solver_config_id", solver_config_id)):
+            if not isinstance(value, str) or value != value.strip():
+                raise ValueError(f"{name} must be a trimmed string")
+        if bool(solver_id) != bool(solver_config_id):
+            raise ValueError("solver_id and solver_config_id must both be set or empty")
+        with self._lock:
+            selection = (method_id, solver_id, solver_config_id)
+            if selection == (self.selected_method_id, self.selected_solver_id, self.selected_solver_config_id):
+                return
+            self.selected_method_id, self.selected_solver_id, self.selected_solver_config_id = selection
+            self.metadata.update(measurement_preferred_method=method_id,
+                                 measurement_selected_solver_id=solver_id,
+                                 measurement_selected_solver_config_id=solver_config_id)
+            self._bump()
+            self._journal("solver_selection", {"method_id": method_id, "solver_id": solver_id, "solver_config_id": solver_config_id})
 
     def _journal(self, kind: str, payload: Mapping[str, Any]) -> None:
         if self._journal_sink is None:
@@ -380,7 +422,7 @@ class MeasurementRecord:
         with self._lock:
             return self._pending_locked()
 
-    def pending_method_keys(self) -> tuple[tuple[str, str], ...]:
+    def pending_method_keys(self) -> tuple[tuple[str, ...], ...]:
         with self._lock:
             return tuple(
                 key
@@ -512,9 +554,16 @@ class MeasurementRecord:
         not_attempted: Mapping[str, str],
         method_evidence: Mapping[str, Mapping[str, Any]] | None = None,
         submitted_monotonic_ns: int | None = None,
+        submitted_requests: tuple[Mapping[str, Any], ...] = (),
     ) -> PairRow:
         pair_id = str(snapshot_payload.get("pair_id") or "")
         pair_sequence = int(snapshot_payload.get("pair_sequence") or 0)
+        from Workstation.workstation_core.method_evaluation import MethodEvaluationRequest
+        requests = tuple(MethodEvaluationRequest.from_mapping(item) for item in submitted_requests)
+        for request in requests:
+            if (request.measurement_id, request.pair_id, request.pair_sequence) != (self.measurement_id, pair_id, pair_sequence):
+                raise ValueError("submitted solver request belongs to a different measurement pair")
+        request_rows = [request.to_mapping() for request in requests]
         left = dict(snapshot_payload.get("left_detection") or {})
         right = dict(snapshot_payload.get("right_detection") or {})
         capture_sync = dict(snapshot_payload.get("capture_sync") or {})
@@ -546,13 +595,27 @@ class MeasurementRecord:
             if previous is None or pair_sequence >= previous.pair_sequence:
                 self._comparison_latest_pair_id = pair_id
             self._comparison_participants.update(submitted_method_ids)
-            self._comparison_participants.update(k for k, v in evidence.items() if v.get("ready"))
+            self._comparison_participants.update(request.method_id for request in requests)
+            self._comparison_participants.update(k for k, v in evidence.items() if k in MEASUREMENT_METHOD_IDS and v.get("ready"))
             for detection_id in (left_id, right_id):
                 detection = self._detection_index.get(detection_id)
                 if detection is not None:
                     detection.pair_id = pair_id
                     detection.pair_sequence = pair_sequence
             for method_id in MEASUREMENT_METHOD_IDS:
+                method_requests = [request for request in request_rows if request["method_id"] == method_id]
+                if method_requests:
+                    for request in method_requests:
+                        identity = _solver_fields(request)
+                        key = _method_result_key(pair_id, method_id, identity)
+                        if key not in self._method_results:
+                            self._method_results[key] = MethodResultRow(
+                                pair_id=pair_id, pair_sequence=pair_sequence, method_id=method_id,
+                                attempted=True, status=STATUS_PENDING, reason="",
+                                evidence=dict(evidence.get(f"{method_id}/{identity['solver_config_id']}") or evidence.get(method_id) or {}),
+                                submitted_monotonic_ns=now_ns, **identity,
+                            )
+                    continue
                 key = (pair_id, method_id)
                 if key in self._method_results:
                     continue
@@ -585,6 +648,7 @@ class MeasurementRecord:
                 "not_attempted": dict(not_attempted),
                 "method_evidence": evidence,
                 "submitted_monotonic_ns": now_ns,
+                **({"submitted_requests": request_rows} if request_rows else {}),
             })
         return row
 
@@ -592,8 +656,9 @@ class MeasurementRecord:
         pair_id = str(outcome_record.get("pair_id") or "")
         method_id = str(outcome_record.get("method_id") or "")
         status = str(outcome_record.get("status") or "FAILED")
+        identity = _solver_fields(outcome_record)
         with self._lock:
-            key = (pair_id, method_id)
+            key = _method_result_key(pair_id, method_id, identity)
             row = self._method_results.get(key)
             if row is None:
                 row = MethodResultRow(
@@ -603,6 +668,7 @@ class MeasurementRecord:
                     attempted=True,
                     status=STATUS_PENDING,
                     reason="",
+                    **identity,
                 )
                 self._method_results[key] = row
             if row.outcome is not None:
@@ -639,6 +705,11 @@ class MeasurementRecord:
                     row.status = "FAILED"
                     row.reason = str(reason)
                     row.outcome = {
+                        "measurement_id": self.measurement_id,
+                        "pair_id": row.pair_id,
+                        "pair_sequence": row.pair_sequence,
+                        "method_id": row.method_id,
+                        **{name: value for name, value in _solver_fields(row).items() if value},
                         "status": "FAILED",
                         "reasons": [str(reason)],
                         "completed_monotonic_ns": now_ns,
@@ -716,6 +787,27 @@ class MeasurementRecord:
                 )
                 self._bump()
 
+    def note_kml_result(self, result: Mapping[str, Any]) -> None:
+        """Keep derived export status separate from authoritative storage health."""
+        with self._lock:
+            previous = self._storage.get("kml", {})
+            result = copy.deepcopy(dict(result))
+            self._storage["kml"] = result
+            failed = result.get("state") == "FAILED"
+            # OS errors can contain a fresh temporary filename each attempt.
+            # Dedupe the stable category, not the message, so the diagnostic
+            # event itself cannot trigger unlimited coalesced rewrites.
+            changed_error = failed and (previous.get("state") != "FAILED" or previous.get("failure_kind") != result.get("failure_kind"))
+            recovered = not failed and previous.get("state") == "FAILED"
+            if changed_error or recovered:
+                self._events.append(EventRow(
+                    event_type="KML_EXPORT_FAILURE" if failed else "KML_EXPORT_RECOVERED",
+                    utc_ns=time.time_ns(), monotonic_ns=time.monotonic_ns(),
+                    detail=str(result.get("error") or result.get("path") or ""),
+                    payload=copy.deepcopy(result),
+                ))
+                self._bump()
+
     def note_written_revision(self, revision: int) -> None:
         with self._lock:
             self._written_revision = max(self._written_revision, int(revision))
@@ -727,7 +819,7 @@ class MeasurementRecord:
 
     def storage_snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return dict(self._storage)
+            return copy.deepcopy(self._storage)
 
     # -- snapshot -------------------------------------------------------
 
@@ -741,15 +833,17 @@ class MeasurementRecord:
             for method_id in MEASUREMENT_METHOD_IDS:
                 if method_id not in self._comparison_participants:
                     continue
-                row = None if pair is None else self._method_results.get((pair.pair_id, method_id))
-                if row is None:
+                method_rows = [] if pair is None else [row for row in self._method_results.values() if row.pair_id == pair.pair_id and row.method_id == method_id]
+                if not method_rows:
                     rows.append({"method_id": method_id, "status": "N/A", "reason": "당시 미참여"})
                     continue
-                rows.append({"method_id": method_id, "status": row.status if row.attempted else "BLOCKED",
-                             "reason": row.reason, "attempted": row.attempted,
-                             "derived": copy.deepcopy(row.derived or {}),
-                             "outcome": copy.deepcopy(row.outcome or {}),
-                             "evidence": copy.deepcopy(row.evidence)})
+                for row in method_rows:
+                    rows.append({"method_id": method_id, "status": row.status if row.attempted else "BLOCKED",
+                                 **{name: value for name, value in _solver_fields(row).items() if value},
+                                 "reason": row.reason, "attempted": row.attempted,
+                                 "derived": copy.deepcopy(row.derived or {}),
+                                 "outcome": copy.deepcopy(row.outcome or {}),
+                                 "evidence": copy.deepcopy(row.evidence)})
             return {"schema": "measurement-results-view-v1", "measurement_id": self.measurement_id,
                     "run_state": self.state, "revision": self._revision,
                     "latest_pair_id": latest, "pair_id": "" if pair is None else pair.pair_id,
@@ -797,7 +891,7 @@ class MeasurementRecord:
                 telemetry={sheet: tuple(rows) for sheet, rows in self._telemetry.items()},
                 events=tuple(self._events),
                 artifacts=tuple(dict(row) for row in self._artifacts),
-                storage=dict(self._storage),
+                storage=copy.deepcopy(self._storage),
             )
 
 

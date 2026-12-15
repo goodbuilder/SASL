@@ -465,3 +465,107 @@ def test_sessionless_row_setup_falls_back_to_memory_when_writer_setup_fails() ->
 
     assert list(rows) == [{"result": "VALID"}]
     assert any("Measurement continues" not in value and "측정 계속" in value for value in logs)
+
+
+class _SolverSavePanel(_SavePanel):
+    def __init__(self, root):
+        super().__init__(root)
+        self.method_evaluation_bundle_rows = []
+        self.optical_candidates = [{"candidate_id": "old-candidate", "observation_set_id": "obs-stable"}]
+        self.solver_evidence = {
+            "observation_sets": [{"observation_set_id": "obs-stable", "target_points_ned_m": [[41., -13., 23.]]}],
+            "solver_configs": [],
+            "solver_batches": [{"batch_id": "batch-1", "status": "RUNNING"}],
+            "solver_runs": [], "pose_solutions": [],
+        }
+
+    def _recording_optical_pose_session_data(self):
+        return {"state": "READY", "snapshot": {"solver_evidence": self.solver_evidence,
+                                                 "candidates": self.optical_candidates}}
+
+    def _recording_session_metadata(self, **kwargs):
+        return {**super()._recording_session_metadata(**kwargs),
+                "optical_pose": self._recording_optical_pose_session_data()}
+
+
+def test_save_admission_blocks_running_solver_batch_before_freeze_and_accepts_terminal(tmp_path, monkeypatch):
+    from Workstation.workstation_core.recording_reader import read_measurement_stream
+    panel = _SolverSavePanel(tmp_path)
+    output_dir = panel._recording_session_dir(panel.recording_session_id)
+    spool = SpoolRows(preview_limit=8, supports_updates=True)
+    spool.bind(output_dir / ".spool" / "pair_rows.jsonl")
+    spool.append({"pair_id": "p1", "measurement_valid": False})
+    panel.distance_recording_rows = spool
+    closed = []
+    original_close = spool.close
+    monkeypatch.setattr(spool, "close", lambda: closed.append(True) or original_close())
+    controller = RecordingController(panel)
+    panel.controller = controller
+
+    controller.save_distance_history_csv()
+
+    assert panel._session_save_thread is None
+    assert panel._session_save_finalized is False
+    assert panel._recovered_session_metadata is None
+    assert not closed
+    assert not (output_dir / "measurement.json").exists()
+    assert not (output_dir / ".spool" / "session_metadata.json").exists()
+    assert "Solver" in panel.recording_status_label.text
+    assert "완료" in panel.recording_status_label.text
+
+    panel.solver_evidence["solver_batches"][0]["status"] = "COMPLETED"
+    controller.save_distance_history_csv()
+    assert _drain_qt_events_until(lambda: panel._session_save_thread is None)
+    assert panel._session_save_finalized is True
+    observations = read_measurement_stream(output_dir, "context/observation_sets").rows
+    batches = read_measurement_stream(output_dir, "context/solver_batches").rows
+    assert observations[0]["observation_set_id"] == "obs-stable"
+    assert observations[0]["target_points_ned_m"] == [[41., -13., 23.]]
+    assert batches[0]["status"] == "COMPLETED"
+
+
+def test_solver_save_retry_keeps_terminal_admission_despite_new_running_batch(tmp_path, monkeypatch):
+    import copy
+    import json
+    from Workstation.workstation_core.recording_reader import read_measurement_stream
+    panel = _SolverSavePanel(tmp_path)
+    panel.solver_evidence["solver_batches"][0]["status"] = "COMPLETED"
+    controller = RecordingController(panel)
+    panel.controller = controller
+    finalize = session_workers.save_session_files
+    monkeypatch.setattr(session_workers, "save_session_files", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("retry fixture")))
+    controller.save_distance_history_csv()
+    assert _drain_qt_events_until(lambda: panel._session_save_thread is None)
+    assert panel._session_save_retry_required is True
+    assert panel._recovered_session_metadata["solver_evidence"]["solver_batches"][0]["status"] == "COMPLETED"
+    original_optical = copy.deepcopy(panel._recovered_session_metadata["optical_pose"])
+
+    panel.solver_evidence["solver_batches"][0]["status"] = "RUNNING"
+    panel.solver_evidence["observation_sets"][0]["target_points_ned_m"] = [[999., 999., 999.]]
+    panel.optical_candidates = [{"candidate_id": "new-candidate", "observation_set_id": "obs-new"}]
+    monkeypatch.setattr(session_workers, "save_session_files", finalize)
+    controller.save_distance_history_csv()
+    assert _drain_qt_events_until(lambda: panel._session_save_thread is None)
+    assert panel._session_save_finalized is True
+    output_dir = panel._recording_session_dir(panel.recording_session_id)
+    assert read_measurement_stream(output_dir, "context/solver_batches").rows[0]["status"] == "COMPLETED"
+    assert read_measurement_stream(output_dir, "context/observation_sets").rows[0]["target_points_ned_m"] == [[41., -13., 23.]]
+    saved_metadata = json.loads((output_dir / "data/context.json").read_text())["metadata"]
+    assert saved_metadata["optical_pose"] == original_optical
+    assert saved_metadata["optical_pose"]["snapshot"]["solver_evidence"] == saved_metadata["solver_evidence"]
+    assert saved_metadata["optical_pose"]["snapshot"]["candidates"][0]["candidate_id"] == "old-candidate"
+
+
+def test_empty_live_solver_ledger_keeps_legacy_save_schema(tmp_path):
+    import json
+    panel = _SolverSavePanel(tmp_path)
+    panel.solver_evidence = {key: [] for key in panel.solver_evidence}
+    controller = RecordingController(panel)
+    panel.controller = controller
+    controller.save_distance_history_csv()
+    assert _drain_qt_events_until(lambda: panel._session_save_thread is None)
+    assert panel._session_save_finalized is True
+    output_dir = panel._recording_session_dir(panel.recording_session_id)
+    manifest = json.loads((output_dir / "measurement.json").read_text())
+    assert manifest["schema_version"] == 4
+    assert "solver_runs" not in manifest["artifact_details"]

@@ -9,7 +9,7 @@
    <string>alignmentOperationTabs</string>
   </property>
   <widget class="QWidget" name="QWidget_2">
-   <layout class="QVBoxLayout" name="QVBoxLayout_2" stretch="0,0,0,0,0,1">
+   <layout class="QVBoxLayout" name="QVBoxLayout_2" stretch="0,0,0,0,0,0,1">
     <property name="leftMargin">
      <number>6</number>
     </property>
@@ -81,6 +81,55 @@
       <property name="wordWrap">
        <bool>true</bool>
       </property>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="solverOptions_horizon_hybrid">
+      <property name="title">
+       <string>Horizon Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_horizon_hybrid">
+       <item>
+        <widget class="QListWidget" name="solverList_horizon_hybrid">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "horizon_hybrid"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_horizon_hybrid">
+         <item>
+          <widget class="QPushButton" name="solverSettings_horizon_hybrid">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "horizon_hybrid"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_horizon_hybrid">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "horizon_hybrid"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
      </widget>
     </item>
     <item>
@@ -156,7 +205,7 @@
    </attribute>
   </widget>
   <widget class="QWidget" name="QWidget_3">
-   <layout class="QVBoxLayout" name="QVBoxLayout_3" stretch="0,0,0,0,0,0,1">
+   <layout class="QVBoxLayout" name="QVBoxLayout_3" stretch="0,0,0,0,0,0,0,0,1">
     <property name="leftMargin">
      <number>6</number>
     </property>
@@ -247,6 +296,104 @@
       <property name="checked">
        <bool>true</bool>
       </property>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="solverOptions_mountain_gnss">
+      <property name="title">
+       <string>Mountain Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_mountain_gnss">
+       <item>
+        <widget class="QListWidget" name="solverList_mountain_gnss">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "mountain_gnss"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_mountain_gnss">
+         <item>
+          <widget class="QPushButton" name="solverSettings_mountain_gnss">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "mountain_gnss"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_mountain_gnss">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "mountain_gnss"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="solverOptions_cloud_gnss">
+      <property name="title">
+       <string>Cloud Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_cloud_gnss">
+       <item>
+        <widget class="QListWidget" name="solverList_cloud_gnss">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "cloud_gnss"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_cloud_gnss">
+         <item>
+          <widget class="QPushButton" name="solverSettings_cloud_gnss">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "cloud_gnss"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_cloud_gnss">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "cloud_gnss"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
      </widget>
     </item>
     <item>
@@ -341,7 +488,7 @@
    </attribute>
   </widget>
   <widget class="QWidget" name="QWidget_4">
-   <layout class="QVBoxLayout" name="QVBoxLayout_4" stretch="0,0,0,0,0,0,1">
+   <layout class="QVBoxLayout" name="QVBoxLayout_4" stretch="0,0,0,0,0,0,0,1">
     <property name="leftMargin">
      <number>6</number>
     </property>
@@ -426,6 +573,55 @@
       <property name="wordWrap">
        <bool>true</bool>
       </property>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="solverOptions_terrain_pnp">
+      <property name="title">
+       <string>Terrain PnP Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_terrain_pnp">
+       <item>
+        <widget class="QListWidget" name="solverList_terrain_pnp">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "terrain_pnp"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_terrain_pnp">
+         <item>
+          <widget class="QPushButton" name="solverSettings_terrain_pnp">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "terrain_pnp"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_terrain_pnp">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "terrain_pnp"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
      </widget>
     </item>
     <item>
@@ -514,7 +710,7 @@
    </attribute>
   </widget>
   <widget class="QWidget" name="QWidget_5">
-   <layout class="QVBoxLayout" name="QVBoxLayout_5" stretch="0,0,0,0,0,1">
+   <layout class="QVBoxLayout" name="QVBoxLayout_5" stretch="0,0,0,0,0,0,1">
     <property name="leftMargin">
      <number>6</number>
     </property>
@@ -589,6 +785,55 @@
      </widget>
     </item>
     <item>
+     <widget class="QGroupBox" name="solverOptions_drone_rtk_rotation_hybrid">
+      <property name="title">
+       <string>Drone Rotation Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_drone_rtk_rotation_hybrid">
+       <item>
+        <widget class="QListWidget" name="solverList_drone_rtk_rotation_hybrid">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "drone_rtk_rotation_hybrid"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_drone_rtk_rotation_hybrid">
+         <item>
+          <widget class="QPushButton" name="solverSettings_drone_rtk_rotation_hybrid">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "drone_rtk_rotation_hybrid"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_drone_rtk_rotation_hybrid">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "drone_rtk_rotation_hybrid"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
      <layout class="QHBoxLayout" name="QHBoxLayout_5" stretch="0,1">
       <property name="leftMargin">
        <number>0</number>
@@ -658,7 +903,7 @@
    </attribute>
   </widget>
   <widget class="QWidget" name="QWidget_6">
-   <layout class="QVBoxLayout" name="QVBoxLayout_6" stretch="0,0,0,0,0,1">
+   <layout class="QVBoxLayout" name="QVBoxLayout_6" stretch="0,0,0,0,0,0,1">
     <property name="leftMargin">
      <number>6</number>
     </property>
@@ -730,6 +975,55 @@
       <property name="wordWrap">
        <bool>true</bool>
       </property>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="solverOptions_drone_rtk_multiview">
+      <property name="title">
+       <string>Drone Multi-view Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_drone_rtk_multiview">
+       <item>
+        <widget class="QListWidget" name="solverList_drone_rtk_multiview">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "drone_rtk_multiview"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_drone_rtk_multiview">
+         <item>
+          <widget class="QPushButton" name="solverSettings_drone_rtk_multiview">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "drone_rtk_multiview"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_drone_rtk_multiview">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "drone_rtk_multiview"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
      </widget>
     </item>
     <item>
@@ -805,7 +1099,7 @@
    </attribute>
   </widget>
   <widget class="QWidget" name="QWidget_7">
-   <layout class="QVBoxLayout" name="QVBoxLayout_7" stretch="">
+   <layout class="QVBoxLayout" name="QVBoxLayout_7" stretch="0">
     <property name="leftMargin">
      <number>0</number>
     </property>
@@ -821,6 +1115,55 @@
     <property name="spacing">
      <number>6</number>
     </property>
+    <item>
+     <widget class="QGroupBox" name="solverOptions_combined_hybrid">
+      <property name="title">
+       <string>Combined Solver</string>
+      </property>
+      <layout class="QVBoxLayout" name="solverOptionsLayout_combined_hybrid">
+       <item>
+        <widget class="QListWidget" name="solverList_combined_hybrid">
+         <property name="componentBindings" stdset="0">
+          <string>[["methods", "solver_lists", "combined_hybrid"]]</string>
+         </property>
+         <property name="minimumHeight">
+          <number>60</number>
+         </property>
+         <property name="maximumHeight">
+          <number>100</number>
+         </property>
+         <property name="toolTip">
+          <string>체크한 Solver는 기존 Solve 버튼으로 계산합니다. 모든 Solver 계산은 체크 여부와 관계없이 이 Method 전체를 실행합니다.</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="solverOptionsButtons_combined_hybrid">
+         <item>
+          <widget class="QPushButton" name="solverSettings_combined_hybrid">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_settings_buttons", "combined_hybrid"]]</string>
+           </property>
+           <property name="text">
+            <string>설정…</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="solverAll_combined_hybrid">
+           <property name="componentBindings" stdset="0">
+            <string>[["methods", "solver_all_buttons", "combined_hybrid"]]</string>
+           </property>
+           <property name="text">
+            <string>이 Method의 모든 Solver 계산</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </item>
    </layout>
    <attribute name="title">
     <string>Combine</string>

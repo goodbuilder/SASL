@@ -1,0 +1,176 @@
+작업지시서 v2.2
+39회 신규 원시자료 수집; 실행 증거·분석 단계 분리
+
+1. 신규 원시자료 수집 v2.2
+
+이 패키지는 새 39개 비행의 원시자료와 당시 실행 증거를 보존한다. 기존 v2.1 패키지·workbook·과거 결과는 보존한다. 새 수집만으로 심사 M1–M6의 분석·원고 지적을 해결했다고 판정하지 않는다. 후속 요구사항은 별도 10·11 문서에 둔다.
+
+고정 계약 | 값
+campaign / revision | paper1_raw39_v2_2 / 1
+workbook schema | sweep_manifest_v3
+CollectionContract | raw_stereo_collection / 1.1 / raw_only / all_three
+총 계획 | G0 30회 + G1 9회 = 39회 (교정용 31, 검증용 8)
+속력 구분 | 3D 경로 속력 5 m/s; target PX4 하강 상한 2.0 m/s
+분석 자동 실행 | 없음. 수집 중 YOLO·교정·MC100을 실행하지 않음
+
+현재 검증 범위
+
+작성 세션에서는 SITL, live preflight, arm, 비행을 실행하지 않는다. 실제 campaign 진행 상태와 수집 완료 수는 미검증이다. 정적 검사나 fixture 테스트의 PASS를 39회 수집 완료로 읽지 않는다. 실제 상태는 실행 세션에서 원기록·프로세스·QC를 대조하여 확정한다.
+
+실제 실행에는 PX4_DIR를 명시적으로 확정·공급해야 한다. 현재 Simulation 안에서 PX4 checkout을 확인하지 못했다. 이 문서와 단위 테스트가 해당 런타임 전제조건을 충족했다는 뜻은 아니다.
+
+수집과 분석의 연결
+
+수집 완료는 RAW_DATA_READY와 dataset manifest로 판정한다. 비행 성공·추종 정확도·검출 성공·교정 정확도는 각각 별도 결과다. 실패 비행의 science prefix도 수집 요건을 충족하면 raw-ready일 수 있으나 flight_status는 실패 그대로 유지한다.
+
+2. 동결할 조건과 좌표
+
+기존 v2.1 workbook의 13개 시트를 유지한다. campaign 식별·지시서 연결·Guide·ArtifactContract·CollectionContract만 개정한다. 39개 run ID·sequence·requested seed와 경로·기하·기체 조건·기존 수식은 보존한다. 새 계약 1.1과 기존 1.0/legacy 판정은 구분한다.
+
+source/installed world SHA의 동결 계약을 유지한다. 실행 전 world/model/publisher와 workbook hash를 다시 확인한다. 실제 생성 SDF와 선택된 모델·자산은 attempt 내부에 보존하고 그 보존본을 사용한다. 문서 2.2, workbook v3, CollectionContract 1.1, runtime protocol 1.2를 구별한다.
+
+계약 | 순서·단위·의미
+world position | ENU [East, North, Up], m; base_link 원점
+controller | NED [North, East, Down]; body attitude FRD
+camera | optical RDF [Right, Down, Forward]; raw camera-link FLU orientation은 별도 변환
+orientation | ROS/Gazebo XYZW; native PX4 VehicleAttitude.q WXYZ. 위치와 orientation frame 별도 기록
+heading | 북에서 동으로 양의 방향. G0 0/0°, G1 +0.5/-0.5°
+하강 상한 | 양의 하강 속력 크기 2.0 m/s. ENU Up/NED Down 좌표 변환이 아님
+
+5 m/s, 20° 직선의 science 하강 요구량은 약 1.7101 m/s다. 2.0은 target 비행 PX4의 MPC_Z_VEL_MAX_DN 제한이다. all_three는 target·left·right PX4 전체 파라미터와 topic 증거의 수집 범위이며 세 PX4에 모두 같은 값을 쓰라는 뜻이 아니다.
+
+영상 20 Hz, GT 최소 50 Hz(선호 100 Hz), stereo tolerance 1 ms, GT bracket gap 40 ms를 유지한다. simulation timestamp와 epoch를 보존한다. PX4 native clock을 Gazebo clock과 같다고 가정하지 않는다.
+
+새 launch 소스 반영 뒤 실제 실행 세션에서 기존 colcon 절차로 stereo_ground_sim ROS overlay를 재빌드하고 install/setup.bash를 적용한다. source/installed launch 파일과 world의 일치를 확인한 뒤 live preflight로 진행한다. 이번 작성 세션에서는 설치본 재빌드·실제 실행을 검증하지 않았다.
+
+3. 39회 순서와 원자료 보존
+
+04_run_manifest.json은 기존 v2 39행을 바이트 단위로 보존한다. 아래 pilot을 먼저 한 개씩 확인하고 나머지 35개를 진행한다. pilot은 39개 안에 포함된다. 별도 개발·기술 재시도를 정식 슬롯 추가로 세지 않는다.
+
+pilot 순서 | run ID
+1 | G0-P0-R01
+2 | G0-P4-R01
+3 | G0-V0-R01
+4 | G1-P4-R01
+
+경로 | North 범위 | East 형태 / amplitude
+P0 | 400 → 300 m | 직선 / 0 m
+P1 / P2 | 400 → 300 m | 단측 bow / 3 m, 6 m
+P3 / P4 | 400 → 300 m | 양측 single-S / 3 m, 6 m
+V0 | 600 → 400 m | 직선 / 0 m
+
+기존 left/right/state와 px4_target/px4_camera_left/px4_camera_right의 lossless MESSAGE ZSTD bag을 보존한다. 양안 이미지·CameraInfo·world GT와 세 PX4의 VehicleLocalPosition, VehicleAttitude, TimesyncStatus를 수집한다. unmatched 프레임도 버리지 않는다.
+
+역할별 native PX4 메시지는 전체 필드, timestamp_sample/reset 값, 수신 monotonic과 최근 clock 수신 context를 유지한다. px4_message_definitions/에는 message 정의를 보존한다. raw_state_index.jsonl에는 state/PX4 메시지와 DB#messageid 원본 참조를 남긴다.
+
+PX4 simulation_timestamp_ns는 null이다. latest_clock_timestamp_ns는 수신 context이며 clock 변환값이 아니다. 수집 후에는 raw index·hash·coverage·QC만 생성한다. YOLO replay, 200쌍 교정 선택과 전체 V0 분석은 별도 단계다.
+
+4. 세 PX4 파라미터의 전후 증거
+
+각 비행은 식별된 target system/component의 MPC_Z_VEL_MAX_DN 요청 2.0을 확인한다. 필요하면 PARAM_SET 후 matching echo를 소비하고 별도 PARAM_REQUEST_READ로 실제 값을 확인한다. CONFIRMED 또는 ALREADY_SET 외에는 mode/arm으로 진행하지 않는다. 확인 실패를 과거값으로 대체하지 않는다.
+
+증거 | 시점·필수 조건
+px4_parameters_pre.json | target readback 확인 뒤, bag 시작 전; target/left/right 모두 COMPLETE
+px4_parameters_post.json | controller·bag/state 종료 뒤, SITL 종료 전; 세 역할 모두 COMPLETE
+snapshot schema | px4_parameter_snapshot_v1; phase pre/post; scope all_three
+값 보존 | name, value, MAV type, type_name, raw value 4 bytes, raw payload
+identity | 역할별 instance, target_system, target_component; 전후 동일성 확인
+
+snapshot은 read-only다. native show -a의 전체 unique parameter names를 확보하고 동일하게 식별된 MAVLink target에 이름별 조회한다. COMPLETE는 모든 이름을 실제 조회한 경우다. MAVLink param_count는 used 항목 수일 수 있어 native 전체 count와 단순 동등 비교하지 않는다.
+
+누락·timeout·cancel·불완전 목록은 PARTIAL/FAILED/CANCELLED로 보존하고 완료로 바꾸지 않는다. type과 raw four bytes로 전후 차이를 기록한다. snapshot JSON 및 원자료의 SHA·크기·시간 범위를 dataset_manifest.json에 연결한다.
+
+fixture가 검증하는 메시지 해석·timeout 경로와 실제 세 PX4의 전체 파라미터 수집은 별개다. live pre/post readback 및 39회 증거 연결은 이 작성 세션에서 미실행이다.
+
+5. 실행 증거와 동일 실행 귀속
+
+파일이 온전하다는 것과 이번 실행의 파일이라는 것은 별개다. campaign/revision·run/attempt·실행 UUID·동결 workbook·CollectionContract를 request/evidence/admission과 dataset manifest에 연결하고 QC가 대조한다.
+
+산출물 / owner | 필수 연결과 의미
+runtime_request.json / runner | launch 전 요청·식별자·설정/수집코드 해시·요청 seed 확정
+runtime_evidence.json / launch | Gazebo 전 request 해시·실제 해석 설정·전달 seed·자산 목록 확정
+runtime_assets/ / launch | 최종 world SDF·사용 모델 SDF·필수 로컬 mesh/texture·생성 입력/코드 보존
+runtime_admission.json / runner | controller 전 request/evidence 해시·사전 검사·카메라 진단 식별/시간 확인
+dataset_manifest.json / QC | 종료 후 실행 증거·원자료 해시·coverage·종료 검사 연결
+
+raw_evidence_dir은 선택 launch 인자지만 계약 1.1 runner에는 필수다. 동결 계약이 1.1이면 증거 누락을 1.0/legacy로 우회하지 않는다. 새 증거는 완료 후 원자적으로 확정하고 덮어쓰지 않는다. 경로는 attempt 상대 경로다.
+
+최종 SDF 보존본을 Gazebo 인자로 전달한다. 자산 목록에 원래 URI→실제 선택 파일→해시→보존 위치를 기록하고 필수 model:// 참조를 보존 모델 루트에서 해결한다. 필수 로컬 자산 미해결은 실행 차단이다. 시스템 plugin/라이브러리는 판본과 출처를 기록하며 전체 환경 복제는 범위 밖이다.
+
+seed 요청·CLI 전달·난수원 적용 검증·반복 독립성 검증을 구분한다. 전달만으로 독립 비행 반복이라 주장하지 않는다. 기존 raw 중복 확인과 실제 적용 한계를 기록한다.
+
+시스템 제공 legacy file://media/materials/scripts/gazebo.material의 실제 선택은 미검증으로 기록한다. 설치 후보 파일의 해시는 참고이며 선택된 파일의 증거로 대체하지 않는다. 필수 프로젝트 모델·mesh·DAE texture의 보존/해시 요건과 구별한다.
+
+6. 수집 전 차단과 종료 판정
+
+시점 | 통과 조건 / 실패 동작
+Gazebo 시작 전 | 증거 경로 쓰기·request 귀속·필수 자산/해시·설정 일치. 실패하면 Gazebo를 시작하지 않고 실패 attempt 보존.
+controller 시작 전 | 실행 증거 확정·기존 readback/pre snapshot/capture 준비·좌우 진단 확인. 실패하면 controller를 시작하지 않아 mode/arm 진입 차단; 시작된 stack은 종료 절차로 정리.
+종료 후 | post snapshot COMPLETE·bag finalized·coverage·무결성·동일 실행 QC. 실패는 RAW_DATA_INCOMPLETE; 실제 flight_status와 결손 보존.
+
+카메라 진단은 schema·side/entity·source timestamp/epoch·frame/order·유한 위치·단위 quaternion·보존 SDF 해시를 확인한다. 정적 pose에는 동일 실행에 귀속되는 유효 진단을 요구하되 영상 주파수나 동적 GT bracket을 요구하지 않는다. 실제 pose 오차는 보존하며 정확도 성능 gate로 바꾸지 않는다.
+
+기존 영상20Hz·동적GT최소50Hz·bracket40ms·stereo1ms, unmatched 프레임, PX4 전체 필드·native timestamp/sample/reset·수신 시각·message 정의·DB 원본 참조를 그대로 유지한다. 새 정적 camera QC는 이 계약을 대체하지 않는다.
+
+실패 정리 중 post snapshot이나 bag finalized가 불완전하면 해당 사실을 보존한다. 사전 검사 실패를 사후 QC로 미루거나 당시 미확인 값을 과거값·현재값으로 채우지 않는다.
+
+7. 수집 QC·실패·재개
+
+planned_source.collection_contract.pipeline_mode가 raw_only일 때 collection QC를 사용한다. legacy 분석 QC를 완화하지 않는다. dataset_manifest.json은 새로 만들고 원본 bag/CSV/요약을 변경하지 않는다.
+
+수집 확인 | 필요한 증거
+원기록 | finalized capture/state, image/pair/raw_state index, 여섯 raw bag stream의 SHA·크기·checksums
+실제 science | 양안 rate/gap, GT bracket/rate, clock/epoch coverage; science 미시작은 INCOMPLETE
+카메라·PX4 | CameraInfo/workbook 일치, 세 PX4 topic 수신, pre/post COMPLETE·identity 일치
+target 제한 | MPC_Z_VEL_MAX_DN 독립 readback 2.0
+수집 상태 | RAW_DATA_READY / RAW_DATA_INCOMPLETE; flight_status 별도
+
+YOLO 검출, 분석용 GT alignment 표, tracking metric, calibration과 MC100은 수집 QC의 필수 입력이 아니다. raw-ready는 2 m 위치 RMSE나 비행 성능 성공을 뜻하지 않는다. 추종 P95 1 m 경고와 위치 정확도 목표도 구별한다.
+
+기록 누락·손상·설정 오류·recorder 실패처럼 기술 원인을 확인한 경우에만 같은 ID/seed의 새 attempt로 재시도한다. 원 attempt는 보존한다. 정상 기록의 낮은 성능을 성공할 때까지 반복해 선별하지 않는다. 기술 실패 두 번이면 공통 원인을 수정한다.
+
+재개 시 실제 process handle·종료 상태·원파일·QC를 확인한다. lock/RUNNING 문자열만으로 살아 있다고 판단하지 않는다. 완료된 raw 슬롯은 중복 수집하지 않고 INCOMPLETE를 완료로 건너뛰지 않는다. controller/환경 변경은 별도 development 또는 새 revision/root로 분리한다.
+
+8. 실패 분류와 수동 재처리
+
+원기록 결손, 설정·계약 오류, 색인·QC 처리 실패를 구분한다. bag만 온전하고 당시 실행 설정·snapshot이 없는 경우는 단순 색인 실패가 아니다.
+
+순서 | 작업과 인수 기준
+1 | 관련 프로세스 종료 확인; 원 attempt 보존.
+2 | bag와 당시 설정·실행 증거·pre/post snapshot 등 재생성 불가능한 필수 증거의 존재/무결성 확인.
+3 | 원본과 해시가 같은 검증용 복사본 생성. 복사본에서 파생 색인·QC만 재생성.
+4 | 명령·도구 판본·원본 해시·원 attempt·결과 경로를 검증 원장에 연결.
+5 | 당시 없던 증거를 현재 설정으로 채우지 않음. 복구본을 새 비행으로 집계하지 않음.
+
+복구 자동화와 캠페인 상태 승격 기능은 추가하지 않는다. 복구 결과는 원 attempt의 보조 검증 증거이며 기존 상태·집계를 유지하고 자동 resume하지 않는다. 기술 실패 재시도는 기존 동일 ID/seed·새 attempt·원 attempt 보존 정책을 따른다.
+
+인수 목록은 run/attempt별 원자료·해시·science 구간·실행 조건·QC·flight status·결손 사유를 포함한다. 원자료 준비 슬롯 수, science 완료 비행 수, 실패 prefix 수, 미실행 수를 구분한다. raw-ready prefix를 39회 정상 비행 완료로 표현하지 않는다.
+
+9. 실행 명령과 후속 분석 경계
+
+명령은 Simulation cwd 기준이다. PY는 의존성이 검증된 Python, WORKBOOK은 새 v3, NEW_ROOT는 새 campaign 루트다. PACKAGE는 이 패키지 경로이며 DOC_PY는 pypdf가 설치된 문서 검증용 Python이다. 이 작성 세션에서는 live 명령을 실행하지 않는다. 사용 전 현재 --help와 검증 원장을 확인한다.
+
+정적 문서·계획 검사
+
+"$DOC_PY" "$PACKAGE/07_validate_package.py"
+
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py plan \
+  --workbook "$WORKBOOK"
+
+다음 실행 세션의 실제 수집
+
+initialize는 파일을 생성한다. campaign_preflight --action all은 SITL과 짧은 capture를 시작하므로 순수 정적 검사가 아니다. preflight 뒤 pilot 네 개를 순서대로 확인하고 workbook run/resume로 남은 슬롯을 진행한다.
+
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py initialize \
+  --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+
+"$PY" campaigns/stereo_v1_1/campaign_preflight.py \
+  --workbook "$WORKBOOK" --output-root "$NEW_ROOT" --action all
+
+단일 pilot·전체 run/resume·저장 QC 문법은 08_명령_참고.txt에 있다. 별도 raw-only CLI flag는 없다. frozen CollectionContract가 runner의 분기를 결정한다.
+
+후속 분석은 별도 동결
+
+39슬롯·전체 attempt의 원자료·실패·미실행 사유를 확정한 뒤 detector·센서 생성·200쌍 교정/전체V0·solver·MC 범위를 별도 고정한다. 기존 v2의 18,600 MC100/3,720 MC20 슬롯은 후속 계획 참고이며 수집 완료 기준이 아니다. 기존 MC100은 baseline으로 보존한다.
+
+정적·unit/fixture·live preflight·pilot·39수집·분석 상태를 docs/changes/raw39-collection-v2_2/verification.md에 나누어 기록한다. 실제 미확인은 null/UNVERIFIED/NOT_RUN으로 남긴다.

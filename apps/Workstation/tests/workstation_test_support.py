@@ -24,7 +24,7 @@ import pytest
 
 from PyQt5 import QtCore, QtWidgets
 
-from wiris_stereo_distance.gui import _parse_ui_mode
+from Workstation.standalone_gui import _parse_ui_mode
 
 from Workstation.command_registry import CommandRegistry, CommandSpec
 

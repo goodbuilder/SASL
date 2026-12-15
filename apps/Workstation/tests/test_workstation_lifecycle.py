@@ -405,13 +405,13 @@ def test_workstation_shell_navigation_and_close() -> None:
 
     window.navigation.select_context("processing.alignment")
     app.processEvents()
-    assert window.alignment.operation_tabs.currentIndex() == 0
+    assert window.alignment.operation_tabs.tabText(window.alignment.operation_tabs.currentIndex()) == "Mountain + GNSS"
     assert [
         window.alignment.operation_tabs.tabText(index)
         for index in range(window.alignment.operation_tabs.count())
     ] == [
-        "Mountain + GNSS",
         "Baseline Yaw90",
+        "Mountain + GNSS",
         "Horizon",
         "Terrain PnP",
         "Drone Rotation",

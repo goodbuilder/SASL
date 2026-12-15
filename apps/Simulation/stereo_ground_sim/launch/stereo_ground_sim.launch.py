@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -52,6 +53,8 @@ def _bool_config_default(context, name, default):
 
 def _gazebo_args(context, world, gui_config):
     """Keep the legacy default, with an explicit per-run Gazebo RNG seed."""
+    world = shlex.quote(os.fspath(world))
+    gui_config = shlex.quote(os.fspath(gui_config))
     raw_seed = LaunchConfiguration("gazebo_seed").perform(context).strip()
     seed_arg = ""
     if raw_seed:
@@ -64,10 +67,7 @@ def _gazebo_args(context, world, gui_config):
         seed_arg = f" --seed {seed}"
     if _bool_config(context, "gz_gui"):
         return f"-r --gui-config {gui_config}{seed_arg} {world}"
-    # Server-only mode disables the Gazebo GUI but does not create the
-    # off-screen render context required by camera sensors. Keep rendering
-    # enabled so headless campaign captures contain real scene pixels.
-    return f"-r -s --headless-rendering{seed_arg} {world}"
+    return f"-r -s{seed_arg} {world}"
 
 
 def _camera_axis_values(context, camera, sensor, field, unit, default):
@@ -754,6 +754,22 @@ def _launch_setup(context, *args, **kwargs):
     )
     share_dir = get_package_share_directory("stereo_ground_sim")
     models_dir = os.path.join(share_dir, "models")
+    evidence_dir = LaunchConfiguration("raw_evidence_dir", default="").perform(context).strip()
+    if evidence_dir:
+        from campaigns.stereo_v1_1.runtime_evidence import preserve_runtime_assets
+        receipt = preserve_runtime_assets(evidence_dir, world, models_dir,
+            {**{name: _float_config(context, name) for name in (
+                 "baseline_m", "camera_height_m", "horizontal_fov_rad", "camera_image_width_px",
+                 "camera_image_height_px", "camera_update_rate_hz", "camera_clip_near_m", "camera_clip_far_m",
+                 "cam_l_optical_roll_deg", "cam_l_optical_pitch_deg", "cam_l_optical_yaw_deg",
+                 "cam_r_optical_roll_deg", "cam_r_optical_pitch_deg", "cam_r_optical_yaw_deg",
+                 "common_optical_roll_error_deg", "common_optical_pitch_error_deg", "common_optical_yaw_error_deg",
+                 "relative_optical_roll_error_deg", "relative_optical_pitch_error_deg", "relative_optical_yaw_error_deg")},
+             "gazebo_seed": LaunchConfiguration("gazebo_seed").perform(context).strip(),
+             "target_model_name": LaunchConfiguration("target_model_name").perform(context)},
+            os.environ.get("GZ_SIM_RESOURCE_PATH", "").split(os.pathsep))
+        world = os.path.join(evidence_dir, receipt["world_path"])
+        models_dir = os.path.join(evidence_dir, receipt["model_resource_path"])
     existing_resource_path = os.environ.get("GZ_SIM_RESOURCE_PATH", "")
     os.environ["GZ_SIM_RESOURCE_PATH"] = os.pathsep.join(
         item for item in [models_dir, existing_resource_path] if item
@@ -772,23 +788,6 @@ def _launch_setup(context, *args, **kwargs):
     gz_args = _gazebo_args(context, world, gui_config)
     gz_version = LaunchConfiguration("gz_version")
     return [
-        # Join the ROS graph before Gazebo, PX4 bridges, and diagnostics add
-        # their DDS participants. At FHD rates, constructing this node after
-        # the graph is populated can stall before its recorder and camera
-        # subscriptions are ready. Its subscriptions become active as their
-        # publishers start below.
-        ExecuteProcess(
-            cmd=[
-                yolo_python,
-                "-m",
-                "stereo_ground_sim.stereo_distance_node",
-                "--ros-args",
-                "--params-file",
-                distance_params_file,
-            ],
-            name="stereo_distance_node",
-            output="screen",
-        ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 [
@@ -881,6 +880,18 @@ def _launch_setup(context, *args, **kwargs):
             ],
             output="screen",
         ),
+        ExecuteProcess(
+            cmd=[
+                yolo_python,
+                "-m",
+                "stereo_ground_sim.stereo_distance_node",
+                "--ros-args",
+                "--params-file",
+                distance_params_file,
+            ],
+            name="stereo_distance_node",
+            output="screen",
+        ),
         Node(
             package="stereo_ground_sim_overlay",
             executable="detection_overlay_node",
@@ -961,6 +972,7 @@ def generate_launch_description():
             DeclareLaunchArgument("camera_image_height_px", default_value="720"),
             DeclareLaunchArgument("camera_update_rate_hz", default_value="20.0"),
             DeclareLaunchArgument("gazebo_seed", default_value=""),
+            DeclareLaunchArgument("raw_evidence_dir", default_value=""),
             DeclareLaunchArgument("camera_clip_near_m", default_value="0.1"),
             DeclareLaunchArgument("camera_clip_far_m", default_value="2500.0"),
             DeclareLaunchArgument("cam_l_mag_noise_x_gauss", default_value="0.0"),

@@ -165,7 +165,12 @@ class Recovery:
         self.capture_state.oz_photo_capture_records = self._load_jsonl_records(
             recovered.output_dir / "oz_captures.jsonl"
         )
-        self.session._recovered_session_metadata = metadata
+        # Preserve the saved solver evidence snapshot rather than consulting
+        # the fresh optical owner on retry. It is JSON, detached from the
+        # loader's mutable mapping and all live runtime state.
+        self.session._recovered_session_metadata = json.loads(
+            json.dumps(metadata, ensure_ascii=False, allow_nan=False)
+        )
         # Pin retries to the exact discovered tree.  This prevents a legacy
         # ``recordings/sessions/<id>`` spool from being read there and then
         # finalized into the new direct ``recordings/<id>`` tree.

@@ -1,7 +1,12 @@
 ---
+색상그룹: "연구후보"
+type: research-candidate
+track: "Simulation"
+candidate_role: primary
 tags:
   - paper-candidate
   - simulation
+  - graph-overview
 ---
 
 # Simulation 후보 — 다중 관측 융합과 disparity 잔차 보정
@@ -33,20 +38,21 @@ tags:
 
 ## 문헌 연결과 차별화 과제
 
-- [[Malapelle 2016 - Motion stereo fusion]] — 시간·공간 stereo observation을 Kalman filter로 결합한 선행 연구. 여기서는 짧은 관측 burst를 trimmed mean으로 융합하고 disparity에 따라 ray scale을 보정한다.
-- [[Chen 2023 - Stereo disparity uncertainty]] — disparity error와 uncertainty를 함께 모델링한다. 본 방법에는 아직 calibrated per-estimate uncertainty가 없다.
-- [[Zhuang 2026 - UAV stereo triangulation]] — UAV long-range triangulation과 learned target-center correction을 다루는 가장 가까운 비교 연구. 이 연구는 UWB 거리 truth로 이미지 center offset을 triangulation 전에 보정하고, 본 저장소 후보는 synthetic data에서 burst fusion 후 disparity 기반 3D ray scale을 보정한다. 새로움 주장은 두 방법의 benchmark 차이와 독립 test protocol을 확인한 뒤에만 세운다.
-- [[Jaganmohan 2023 - Passive stereo systematic errors]] — induced camera-model parameter error에 민감한 CMM 측정선을 골라 systematic stereo error를 찾는 방법. 후보의 correction 성능 주장을 독립 측정 경로와 calibration-error stress로 검증할 때 참고한다.
-- [[Sankowski 2017 - Stereo uncertainty verification]] — checkerboard 재구성 길이로 축별 measurement uncertainty와 recalibration 필요성을 확인한다. Simulation 후보의 error metrics를 실제 stereo system verification으로 확장하는 방법론적 비교다.
+- [[A data-fusion approach to motion-stereo]] — 시간·공간 stereo observation을 Kalman filter로 결합한 선행 연구. 여기서는 짧은 관측 burst를 trimmed mean으로 융합하고 disparity에 따라 ray scale을 보정한다.
+- [[Learning the Distribution of Errors in Stereo Matching for Joint Disparity and Uncertainty Estimation]] — disparity error와 uncertainty를 함께 모델링한다. 본 방법에는 아직 calibrated per-estimate uncertainty가 없다.
+- [[Reducing Depth Measurement Uncertainty in Industrial Robot Stereo Vision Through Error-Aware Disparity Refinement|Reducing Depth Measurement Uncertainty in Industrial Robot Stereo Vision Through Error-Aware Disparity Refinement]] — 직접 관련이 있는 disparity-refinement 비교군이다. 제목·초록 수준에서는 측정 오차를 줄이는 후처리 계열과 연결되지만, 본 후보의 다중 burst 융합 후 ray-scale residual과 같은 방법이라고 볼 근거는 없다. 해당 paper node는 서지·탐색 노트이며, 방법·train/runtime 입력·평가 reference를 원문에서 대조해야 한다.
+- [[Revisiting Stereo Triangulation in UAV Distance Estimation]] — UAV long-range triangulation과 learned target-center correction을 다루는 가장 가까운 비교 연구. 이 연구는 UWB 거리 truth로 이미지 center offset을 triangulation 전에 보정하고, 본 저장소 후보는 synthetic data에서 burst fusion 후 disparity 기반 3D ray scale을 보정한다. 새로움 주장은 두 방법의 benchmark 차이와 독립 test protocol을 확인한 뒤에만 세운다.
+- [[VDI - VDE 2634-1 Performance Evaluation Tests and Systematic Errors in Passive Stereo Vision Systems]] — induced camera-model parameter error에 민감한 CMM 측정선을 골라 systematic stereo error를 찾는 방법. 후보의 correction 성능 주장을 독립 측정 경로와 calibration-error stress로 검증할 때 참고한다.
+- [[Estimation of measurement uncertainty in stereo vision system]] — checkerboard 재구성 길이로 축별 measurement uncertainty와 recalibration 필요성을 확인한다. Simulation 후보의 error metrics를 실제 stereo system verification으로 확장하는 방법론적 비교다.
 - [[Existing Zotero stereo references]] — Hartley–Sturm triangulation, stereo measurement uncertainty, calibration 배경.
 
-새 두 paper는 평가 설계·uncertainty verification을 보완한다. 어느 쪽도 disparity residual correction이나 SASL의 성능을 검증한 연구는 아니다. 두 논문의 XYZ axes는 SASL optical RDF / baseline-center FRD로 alias하지 않는다.
+Jaganmohan·Sankowski는 독립 measurement verification 설계에, SIM-047은 disparity refinement 방법 비교에 참고할 수 있다. 어느 쪽도 SASL 결과를 검증하지 않는다. 원문의 좌표 axes는 SASL optical RDF / baseline-center FRD로 alias하지 않는다.
 
 ## Novelty 가설 — 검증 전
 
 가능한 기여는 **관측 융합 직후 disparity를 입력으로 하는 train-split ray-scale residual을 적용하고, runtime에는 측정 disparity와 RDF ray만 쓰는 조합**이다. 특히 intrinsic-scale 조건에서 observation-only range RMSE가 1.851 m에서 2.385 m로 나빠진 뒤 residual 적용 결과 0.223 m가 된 현상은 논문에서 검증할 만한 핵심 결과다.
 
-가장 가까운 선행 연구는 [[Zhuang 2026 - UAV stereo triangulation]]이다. Zhuang et al.은 실제 UAV/UWB 자료에서 이미지 중심 오프셋을 triangulation 전에 보정하고, 이 후보는 synthetic stress data에서 다중 관측 융합 뒤 3D ray scale을 보정한다. [[Malapelle 2016 - Motion stereo fusion]]은 시간 관측을 Kalman 방식으로 결합하고, [[Chen 2023 - Stereo disparity uncertainty]]는 disparity uncertainty를 학습한다. 현재 비교는 방법 단계와 입력 차이를 찾은 수준이다.
+가장 가까운 선행 연구는 [[Revisiting Stereo Triangulation in UAV Distance Estimation]]이다. Zhuang et al.은 실제 UAV/UWB 자료에서 이미지 중심 오프셋을 triangulation 전에 보정하고, 이 후보는 synthetic stress data에서 다중 관측 융합 뒤 3D ray scale을 보정한다. [[A data-fusion approach to motion-stereo]]은 시간 관측을 Kalman 방식으로 결합하고, [[Learning the Distribution of Errors in Stereo Matching for Joint Disparity and Uncertainty Estimation]]는 disparity uncertainty를 학습한다. 현재 비교는 방법 단계와 입력 차이를 찾은 수준이다.
 
 **아직 novelty로 주장하지 않을 내용:** 새로운 disparity estimator, real-world robustness, 보편적인 고정 profile transfer, 실제 WIRIS 성능.
 

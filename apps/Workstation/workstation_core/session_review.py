@@ -31,6 +31,7 @@ import xlsxwriter
 from Workstation.workstation_core.measurement_methods import (
     CHECKERBOARD_STEREO,
     CLOUD_GNSS,
+    DRONE_GNSS_CALIBRATED,
     COMBINED_HYBRID,
     DRONE_RTK_MULTIVIEW,
     DRONE_RTK_ROTATION_HYBRID,
@@ -75,6 +76,7 @@ METHOD_SHEET_NAMES: dict[str, str] = {
     TERRAIN_PNP: "M_Terrain_PnP",
     COMBINED_HYBRID: "M_Combined",
     CLOUD_GNSS: "M_Cloud_GNSS",
+    DRONE_GNSS_CALIBRATED: "M_Drone_GNSS_Cal",
 }
 if tuple(METHOD_SHEET_NAMES) != MEASUREMENT_METHOD_IDS:
     raise RuntimeError("method worksheet mapping must cover every canonical method in order")
@@ -88,6 +90,11 @@ METHOD_SHEET_COLUMNS = (
     "measurement_id",
     "pair_id",
     "method_id",
+    "solver_id",
+    "solver_config_id",
+    "solver_run_id",
+    "observation_set_id",
+    "pose_solution_id",
     "method_label",
     "profile_id",
     "geometry_sha256",
@@ -284,6 +291,7 @@ class MeasurementReview:
     method_results: Mapping[str, Sequence[Mapping[str, object]]] = field(
         default_factory=dict
     )
+    solver_evidence: Mapping[str, Sequence[Mapping[str, object]]] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, object]) -> "MeasurementReview":
@@ -309,6 +317,9 @@ class MeasurementReview:
             raw_method_results = {}
         if not isinstance(raw_method_results, Mapping):
             raise TypeError("measurement 'method_results' must be a mapping")
+        raw_solver_evidence = value.get("solver_evidence", {})
+        if not isinstance(raw_solver_evidence, Mapping):
+            raise TypeError("measurement 'solver_evidence' must be a mapping")
         return cls(
             measurement_id=measurement_id,
             summary=dict(summary),
@@ -327,6 +338,10 @@ class MeasurementReview:
                     label=f"{measurement_id or '<missing>'}.method_results.{method_id}",
                 )
                 for method_id, rows in raw_method_results.items()
+            },
+            solver_evidence={
+                str(key): _require_rows(rows, label=f"solver_evidence.{key}")
+                for key, rows in raw_solver_evidence.items()
             },
         )
 
@@ -426,6 +441,10 @@ def _normalize_measurement(
                 )
                 for method_id, rows in value.method_results.items()
             },
+            solver_evidence={
+                str(key): _require_rows(rows, label=f"solver_evidence.{key}")
+                for key, rows in value.solver_evidence.items()
+            },
         )
     if not isinstance(value, Mapping):
         raise TypeError("each measurement must be MeasurementReview or a mapping")
@@ -478,18 +497,22 @@ def _write_workbook(
 
         rows_by_sheet = _collect_rows(measurements, row_factory=row_factory)
         rows_by_method = _collect_method_rows(measurements, row_factory=row_factory, quality_connection=connection)
+        rows_by_solver = _collect_solver_rows(measurements, row_factory=row_factory)
         _write_collected_workbook(
             output, session_root=session_root, session_id=session_id,
             session_summary=session_summary, measurements=measurements,
             generated_at_utc=generated_at_utc, max_rows_per_sheet=max_rows_per_sheet,
             rows_by_sheet=rows_by_sheet, rows_by_method=rows_by_method,
+            rows_by_solver=rows_by_solver,
         )
 
 
 def _write_collected_workbook(
     output, *, session_root, session_id, session_summary, measurements,
-    generated_at_utc, max_rows_per_sheet, rows_by_sheet, rows_by_method,
+    generated_at_utc, max_rows_per_sheet, rows_by_sheet, rows_by_method, rows_by_solver=None,
 ):
+    if rows_by_solver is None:
+        rows_by_solver = _collect_solver_rows(measurements)
     with xlsxwriter.Workbook(
         output,
         {
@@ -548,6 +571,13 @@ def _write_collected_workbook(
                 output_parent=output.parent,
                 max_rows_per_sheet=max_rows_per_sheet,
             )
+        for sheet_name, rows in rows_by_solver.items():
+            _write_table_shards(
+                workbook, base_name=sheet_name, rows=rows,
+                default_columns=_SOLVER_SHEET_COLUMNS[sheet_name], formats=formats,
+                session_root=session_root, output_parent=output.parent,
+                max_rows_per_sheet=max_rows_per_sheet,
+            )
 
 
 def _collect_rows(
@@ -583,6 +613,61 @@ def _collect_rows(
     return result
 
 
+_SOLVER_SHEET_COLUMNS = {
+    "SolverRuns": ("measurement_id", "batch_id", "solver_run_id", "method_id", "solver_id",
+                   "solver_config_id", "observation_set_id", "pose_solution_id", "status", "reason", "execution_ms"),
+    "SolverConfigs": ("measurement_id", "solver_config_id", "solver_id", "model", "settings"),
+    "SolverSummary": ("measurement_id", "method_id", "solver_id", "solver_config_id", "run_count",
+                      "success_count", "failure_count", "other_count", "mean_duration_ms", "status_counts"),
+}
+
+
+def _collect_solver_rows(measurements, *, row_factory=list):
+    """Derived execution summaries, never an accuracy claim or a source record."""
+    if not any(measurement.solver_evidence for measurement in measurements):
+        return {}
+    tables = {name: row_factory() for name in _SOLVER_SHEET_COLUMNS}
+    groups = {}
+    for measurement in measurements:
+        for row in measurement.solver_evidence.get("solver_configs", ()):
+            record = dict(row)
+            _set_measurement_id(record, measurement.measurement_id, label="solver configuration")
+            tables["SolverConfigs"].append(record)
+        for row in measurement.solver_evidence.get("solver_runs", ()):
+            record = dict(row)
+            # Review aliases all carry milliseconds; canonical source JSONL
+            # keeps the original field names unchanged.
+            if "execution_ms" not in record:
+                record["execution_ms"] = record.get("duration_ms", record.get("evaluation_duration_ms"))
+            record.pop("duration_ms", None)
+            record.pop("evaluation_duration_ms", None)
+            _set_measurement_id(record, measurement.measurement_id, label="solver run")
+            tables["SolverRuns"].append(record)
+            key = (measurement.measurement_id, str(row.get("method_id") or ""),
+                   str(row.get("solver_id") or ""), str(row.get("solver_config_id") or ""))
+            group = groups.setdefault(key, {"run_count": 0, "success_count": 0,
+                                           "failure_count": 0, "other_count": 0,
+                                           "duration_sum": 0., "duration_count": 0, "status_counts": {}})
+            group["run_count"] += 1
+            status = str(row.get("status") or "UNSPECIFIED").upper()
+            group["status_counts"][status] = group["status_counts"].get(status, 0) + 1
+            category = ("success_count" if status in {"SUCCESS", "SUCCEEDED", "VALID", "ESTIMATED"}
+                        else "failure_count" if status == "FAILED" else "other_count")
+            group[category] += 1
+            duration = row.get("execution_ms", row.get("duration_ms", row.get("evaluation_duration_ms")))
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and duration >= 0:
+                group["duration_sum"] += duration
+                group["duration_count"] += 1
+    for key, group in groups.items():
+        count = group.pop("duration_count")
+        total = group.pop("duration_sum")
+        tables["SolverSummary"].append({
+            **dict(zip(("measurement_id", "method_id", "solver_id", "solver_config_id"), key)),
+            **group, "mean_duration_ms": total / count if count else None,
+        })
+    return tables
+
+
 def _collect_method_rows(
     measurements: Sequence[MeasurementReview],
     *, row_factory=list, quality_connection=None,
@@ -612,6 +697,10 @@ def _collect_method_rows(
                     "record_type": "method_outcome",
                     "pair_id": outcome.get("pair_id"),
                     "method_id": method_id,
+                    **{name: outcome.get(name) for name in (
+                        "solver_id", "solver_config_id", "solver_run_id",
+                        "observation_set_id", "pose_solution_id",
+                    )},
                     "method_label": MEASUREMENT_METHOD_LABELS[method_id],
                     "profile_id": outcome.get("method_instance_id"),
                     "measurement_method_instance_id": outcome.get(

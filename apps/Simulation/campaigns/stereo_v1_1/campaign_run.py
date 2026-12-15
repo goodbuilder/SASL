@@ -13,8 +13,10 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import uuid
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -28,7 +30,7 @@ REPO_ROOT = SIM_ROOT.parents[1]
 CAMPAIGN_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(SIM_ROOT))
 
-from campaigns.stereo_v1_1.campaign_status import begin_attempt, finish_attempt
+from campaigns.stereo_v1_1.campaign_status import begin_attempt, finish_attempt, COMPLETE_STATUSES
 from campaigns.stereo_v1_1.import_yolo_weights import check_owned_model
 from campaigns.stereo_v1_1.plan_campaign import build_plan
 from campaigns.stereo_v1_1.qc_attempt import validate as validate_attempt
@@ -37,24 +39,128 @@ from campaigns.stereo_v1_1.workbook_campaign import (
     scenario_environment,
     write_scenario_environment,
 )
-from campaigns.stereo_v1_1.runtime_paths import root_python_path
+from campaigns.stereo_v1_1.descent_limit_override import validated_descent_limit
+from campaigns.stereo_v1_1.collection_contract import validate_collection_contract
 
 
 PILOT_IDS = ("G0-P0-R01", "G0-P4-R01", "G0-V0-R01", "G1-P4-R01")
-ROOT_PYTHON = root_python_path(SIM_ROOT)
+ROOT_PYTHON = Path(os.environ.get(
+    "STEREO_V1_1_ROOT_PYTHON",
+    str(REPO_ROOT / ".venv" / "bin" / "python" if (REPO_ROOT / ".venv" / "bin" / "python").is_file() else sys.executable),
+)).expanduser()
 YOLO_PYTHON = Path(os.environ.get(
     "STEREO_V1_1_YOLO_PYTHON", str(SIM_ROOT / ".venv" / "bin" / "python")
 )).expanduser()
 FROZEN_FILES = (
-    "campaign_run.py", "runtime_paths.py", "requirements-controller.txt",
-    "campaign_status.py", "capture_streams.py", "state_recorder.py",
+    "campaign_run.py", "campaign_status.py", "capture_streams.py", "state_recorder.py",
     "flight_controller.py", "trajectory_contract.py", "flight_gates.py",
     "campaign_setpoints.py", "runtime_observation.py", "ros_observation_bridge.py",
     "bag_index.py", "postprocess_detections.py", "gt_alignment.py", "align_gt.py",
     "qc_attempt.py", "model_manifest.json", "workbook_campaign.py", "setpoint_cadence.py",
     "science_dispatch.py",
     "capture_readiness.py", "timing_diagnostics.py", "entry_liftoff.py", "simulation_stepper.py", "verify_simulation_steps.py", "offboard_arming.py",
+    "descent_limit_readback.py",
+    "descent_limit_override.py",
+    "runtime_evidence.py", "collection_contract.py", "collection_qc.py", "px4_parameter_snapshot.py", "raw_px4.py",
 )
+
+
+
+def _collection_contract(source: dict | str | None) -> dict | None:
+    value = source.get("collection_contract") if isinstance(source, dict) else None
+    return validate_collection_contract(value)
+
+
+def _raw_only(source: dict | str | None) -> bool:
+    return _collection_contract(source) is not None
+
+
+def _px4_root() -> Path:
+    """One explicit PX4 checkout for preflight, launcher and parameter snapshots."""
+    path = Path(os.environ.get("PX4_DIR", SIM_ROOT / "PX4-Autopilot")).expanduser()
+    return (path if path.is_absolute() else REPO_ROOT / path).resolve()
+
+
+def _snapshot_collector_code(attempt_dir: Path, contract: dict | None = None) -> dict:
+    sources = {f"campaigns/stereo_v1_1/{name}": CAMPAIGN_ROOT / name for name in FROZEN_FILES}
+    sources["scripts/px4_auto_mission.py"] = SIM_ROOT / "scripts" / "px4_auto_mission.py"
+    if contract is not None and contract["schema_version"] == "1.1":
+        for name in ("run_operator_view.sh", "stereo_ground_sim/launch/stereo_ground_sim.launch.py",
+                     "stereo_ground_sim/stereo_ground_sim/coordinate_frames.py",
+                     "stereo_ground_sim/stereo_ground_sim/camera_pose_diagnostics.py",
+                     "stereo_ground_sim/stereo_ground_sim/experiment_context.py"):
+            sources[name] = SIM_ROOT / name
+    files = {}
+    for relative, source in sources.items():
+        target = attempt_dir / "collector_code" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _copy_verified(source, target)
+        files[str(target.relative_to(attempt_dir))] = _sha256(target)
+    report = {"schema_version": "stereo_collector_code_snapshot_v1", "files": files}
+    _write_new(attempt_dir / "collector_code_snapshot.json", report)
+    return report
+
+
+def _runtime_px4_instances(runtime_log: Path) -> dict[str, int]:
+    """Use the launcher's reported topology, never infer a camera from target telemetry."""
+    text = runtime_log.read_text(encoding="utf-8", errors="replace")
+    result = {}
+    for role, label, namespace in (("target", "Target", "/fmu"),
+                                   ("left", "Camera_Left", "/camera_left/fmu"),
+                                   ("right", "Camera_Right", "/camera_right/fmu")):
+        pattern = rf"^{label} PX4 instance (\d+): .* namespace={re.escape(namespace)} port=\d+\s*$"
+        matches = re.findall(pattern, text, re.MULTILINE)
+        if len(matches) != 1:
+            raise RuntimeError(f"missing or ambiguous PX4 runtime identity for {role}")
+        result[role] = int(matches[0])
+    if result["target"] != 0 or len(set(result.values())) != 3 or any(i > 8 for i in result.values()):
+        raise RuntimeError("raw collection requires three distinct PX4 instances with unique offboard ports")
+    return result
+
+
+def _snapshot_parameters(attempt_dir: Path, phase: str, contract: dict) -> dict:
+    """Own temporary MAVLink readers only before capture or after controller exit."""
+    from pymavlink import mavutil
+    from campaigns.stereo_v1_1.px4_parameter_snapshot import snapshot_all_three
+    from campaigns.stereo_v1_1.descent_limit_readback import read_descent_parameter
+    from campaigns.stereo_v1_1.descent_limit_override import apply_descent_limit
+    sys.path.insert(0, str(SIM_ROOT / "scripts"))
+    from px4_auto_mission import wait_heartbeat
+
+    destination = attempt_dir / f"px4_parameters_{phase}.json"
+    connections = {}
+    application = None
+    try:
+        instances = _runtime_px4_instances(attempt_dir / "runtime.log")
+        for role, instance in instances.items():
+            # Pinned PX4 rc.mavlink sends each offboard stream to 14540+instance.
+            master = mavutil.mavlink_connection(f"udpin:0.0.0.0:{14540 + instance}")
+            connections[role] = master
+            wait_heartbeat(master, 30.0)
+        if phase == "pre":
+            initial = read_descent_parameter(connections["target"])
+            application = apply_descent_limit(
+                connections["target"], contract["required_descent_limit_mps"], initial)
+            _write_new(attempt_dir / "descent_limit_prebag_application.json", application)
+        report = snapshot_all_three(
+            phase=phase, native_param_binary=_px4_root() / "build/px4_sitl_default/bin/px4-param",
+            connections=connections, instances=instances, output_path=destination)
+        if (report.get("status") != "COMPLETE"
+                or set(report.get("instances", {})) != set(instances)
+                or any(row.get("status") != "COMPLETE" for row in report["instances"].values())):
+            raise RuntimeError(f"{phase}-capture full PX4 parameter snapshot is incomplete")
+        if application is not None and application.get("confirmation_status") not in ("CONFIRMED", "ALREADY_SET"):
+            raise RuntimeError("required pre-capture descent limit was not confirmed")
+        return report
+    except BaseException as exc:
+        if not destination.exists():
+            _write_new(destination, {"schema_version": "px4_parameter_snapshot_v1", "phase": phase,
+                                    "status": "INCOMPLETE", "instances": {},
+                                    "failure_reason": f"{type(exc).__name__}: {exc}"})
+        raise
+    finally:
+        for master in connections.values():
+            master.close()
 
 
 def _sha256(path: Path) -> str:
@@ -159,7 +265,7 @@ def _effective_config(source: dict, attempt_id: str, reference_path: Path,
             "target_model_name": source["parameters"]["Vehicle"].get("model_id", "x500_2m"),
             "vehicle_reference_link": source["parameters"]["Vehicle"].get("reference_link", "vehicle_reference_link"),
             "operator_observation_mode": "ideal_reference_point_visualization_only",
-            "actual_yolo_mode": "offline_original_frame",
+            "actual_yolo_mode": "not_run_raw_collection" if _raw_only(source) else "offline_original_frame",
             "px4_source_from_repo_root": "pinned_runtime_checked_by_preflight",
             "campaign_code_sha256": _code_hashes(),
             "development": development,
@@ -352,9 +458,15 @@ def _attempt_path(output_root: Path, source: dict, development: bool) -> tuple[s
     raise RuntimeError("development attempt ID space exhausted")
 
 
-def _prepare_attempt(output_root: Path, source: dict, development: bool) -> tuple[str, Path, str]:
+def _prepare_attempt(output_root: Path, source: dict, development: bool,
+                     descent_limit_mps: float | None = None) -> tuple[str, Path, str]:
+    if descent_limit_mps is not None:
+        if not development:
+            raise ValueError("descent-limit override is only allowed for development runs")
+        descent_limit_mps = validated_descent_limit(descent_limit_mps)
     attempt_id, attempt_dir = _attempt_path(output_root, source, development)
     workbook_source = "parameters" in source
+    contract = _collection_contract(source)
     run_id = (source["run_id"] if workbook_source else
               f"DEVELOPMENT-{source['rig_group']}-{source['path_id']}" if development else source["run_id"])
     reference_path = attempt_dir / "flight_reference.json"
@@ -392,11 +504,41 @@ def _prepare_attempt(output_root: Path, source: dict, development: bool) -> tupl
         manifest = {**source, "source_manifest_run_id": source["run_id"],
                     "run_id": run_id, "attempt_id": attempt_id,
                     "status": "DEVELOPMENT" if development else "RUNNING"}
+    effective = _effective_config(source, attempt_id, reference_path, development, output_root,
+                                  scenario_path if workbook_source else None,
+                                  parameter_path if workbook_source else None)
+    if contract is not None:
+        if descent_limit_mps is not None and descent_limit_mps != contract["required_descent_limit_mps"]:
+            raise ValueError("raw collection requires the contracted descent limit")
+        _write_new(attempt_dir / "collection_contract.json", contract)
+        _snapshot_collector_code(attempt_dir, contract)
+        for document in (manifest, effective):
+            document["collection_contract"] = contract
+            document["collection_contract_file"] = "collection_contract.json"
+            document["collection_contract_sha256"] = _sha256(attempt_dir / "collection_contract.json")
+            document["collector_code_snapshot_file"] = "collector_code_snapshot.json"
+            document["collector_code_snapshot_sha256"] = _sha256(attempt_dir / "collector_code_snapshot.json")
+    if descent_limit_mps is not None:
+        override = {"parameter_name": "MPC_Z_VEL_MAX_DN", "requested_limit_mps": descent_limit_mps,
+                    "scope": "development only; independent readback required before flight"}
+        manifest["development_parameter_override"] = override
+        effective["development_parameter_override"] = override
+    if contract is not None and contract["schema_version"] == "1.1":
+        from campaigns.stereo_v1_1.runtime_evidence import create_request, expected_camera_settings
+        identity = {"campaign_id": str(source["campaign_id"]), "revision": str(source["revision"]),
+                    "run_id": run_id, "attempt_id": attempt_id, "execution_id": str(uuid.uuid4()),
+                    "workbook_sha256": source["workbook_sha256"],
+                    "collection_contract_sha256": _sha256(attempt_dir / "collection_contract.json")}
+        for document in (manifest, effective):
+            document.update(identity)
+        create_request(attempt_dir, identity, seed_requested=source.get("seed_requested"),
+                       target_model_name=source["parameters"]["Vehicle"].get("model_id", "x500_2m"),
+                       expected_settings=expected_camera_settings(source["parameters"]),
+                       scenario_sha256=_sha256(scenario_path),
+                       parameters_sha256=_sha256(parameter_path),
+                       collector_code_sha256=_sha256(attempt_dir / "collector_code_snapshot.json"))
     _write_new(attempt_dir / "run_manifest.json", manifest)
-    _write_new(attempt_dir / "effective_config.json",
-               _effective_config(source, attempt_id, reference_path, development, output_root,
-                                 scenario_path if workbook_source else None,
-                                 parameter_path if workbook_source else None))
+    _write_new(attempt_dir / "effective_config.json", effective)
     return attempt_id, attempt_dir, run_id
 
 
@@ -406,11 +548,15 @@ def _postprocess(output_root: Path, attempt_dir: Path, run_id: str,
     parameters = source["parameters"] if workbook_source else None
     capture = parameters["Capture"] if parameters else {}
     index_script = CAMPAIGN_ROOT / "bag_index.py"
-    _run_checked(_ros_command(ROOT_PYTHON, index_script,
-                              "--attempt-dir", str(attempt_dir),
-                              "--run-id", run_id, "--attempt-id", attempt_id,
-                              "--pair-tolerance-s", str(capture.get("pair_tolerance_s", 0.001))),
-                 attempt_dir / "index_processing.log")
+    index_command = _ros_command(ROOT_PYTHON, index_script,
+                                 "--attempt-dir", str(attempt_dir),
+                                 "--run-id", run_id, "--attempt-id", attempt_id,
+                                 "--pair-tolerance-s", str(capture.get("pair_tolerance_s", 0.001)))
+    if _raw_only(source):
+        index_command.extend(("--collection-contract-json", str(attempt_dir / "collection_contract.json")))
+    _run_checked(index_command, attempt_dir / "index_processing.log")
+    if _raw_only(source):
+        return  # Source indexing and collection QC only; no YOLO or performance analysis.
     derived = (output_root / "개발시험" / "파생_재처리" / attempt_dir.name if development
                else output_root / "파생_재처리" / run_id / attempt_id)
     derived.mkdir(parents=True, exist_ok=False)
@@ -456,8 +602,16 @@ def _apply_requested_seed(env: dict[str, str], source: dict,
     return env
 
 
-def _run_one(output_root: Path, source: dict, *, development: bool = False) -> dict:
+def _run_one(output_root: Path, source: dict, *, development: bool = False,
+             descent_limit_mps: float | None = None) -> dict:
+    if descent_limit_mps is not None:
+        if not development:
+            raise ValueError("descent-limit override is only allowed for development runs")
+        descent_limit_mps = validated_descent_limit(descent_limit_mps)
     workbook_source = "parameters" in source
+    contract = _collection_contract(source)
+    if contract is not None and descent_limit_mps is not None and descent_limit_mps != contract["required_descent_limit_mps"]:
+        raise ValueError("raw collection requires the contracted descent limit")
     report_path = output_root / "environment_report.json"
     if not report_path.is_file():
         raise RuntimeError("environment_report.json missing; run campaign_preflight.py before SITL")
@@ -467,22 +621,34 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
     if (workbook_source
             and environment_report.get("workbook_sha256") != source.get("workbook_sha256")):
         raise RuntimeError("preflight workbook hash differs from the frozen run parameters")
-    check_owned_model()
-    if not ROOT_PYTHON.is_file() or not YOLO_PYTHON.is_file():
-        raise RuntimeError("root and isolated pinned YOLO Python environments are required")
+    if contract is not None and environment_report.get("collection_contract") != contract:
+        raise RuntimeError("preflight collection contract differs from the frozen raw collection input")
+    if contract is None:
+        check_owned_model()
+    if not ROOT_PYTHON.is_file() or (contract is None and not YOLO_PYTHON.is_file()):
+        raise RuntimeError("required campaign Python environment is missing")
     if shutil.disk_usage(output_root).free < 10_000_000_000:
         raise RuntimeError("less than 10 GB free before a raw-image run")
     active = _existing_sitl_processes()
     if active:
         raise RuntimeError(f"another Gazebo/PX4/operator session is active: {active[:8]}")
-    attempt_id, attempt_dir, run_id = _prepare_attempt(output_root, source, development)
+    attempt_id, attempt_dir, run_id = _prepare_attempt(output_root, source, development, descent_limit_mps)
     print(f"Starting {run_id}/{attempt_id} ({source['rig_group']} {source['path_id']})", flush=True)
+    expected_runtime_identity = None
+    if contract is not None and contract["schema_version"] == "1.1":
+        prepared = json.loads((attempt_dir / "run_manifest.json").read_text())
+        expected_runtime_identity = {"campaign_id": str(source["campaign_id"]),
+            "revision": str(source["revision"]), "run_id": run_id, "attempt_id": attempt_id,
+            "execution_id": prepared["execution_id"], "workbook_sha256": source["workbook_sha256"],
+            "collection_contract_sha256": _sha256(attempt_dir / "collection_contract.json")}
     operator = state = images = controller = None
     handles = []
     reason = None
     controller_code = None
     try:
         env = os.environ.copy()
+        if contract is not None:
+            env["PX4_DIR"] = str(_px4_root())
         # The control panel may be launched from a shell with stale exported
         # values. The campaign's caller-owned .env and per-run G0/G1 profile
         # must be the sole sources for these simulation settings.
@@ -512,12 +678,23 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
             "--raw-view", "--skip-px4-build", "--px4-model-name", vehicle_model_id,
             "observation_mode:=ideal_reference_point", "launch_rviz:=false", "gz_gui:=false",
         ]
+        if contract is not None and contract["schema_version"] == "1.1":
+            operator_command.append("raw_evidence_dir:=" + str(attempt_dir))
+            env["PYTHONPATH"] = str(SIM_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
         operator, handle = _spawn(operator_command, attempt_dir / "runtime.log", env=env)
         handles.append(handle)
         _wait_token(operator, attempt_dir / "runtime.log", "Operator view started.", 240)
 
+        if contract is not None and contract["schema_version"] == "1.1":
+            from campaigns.stereo_v1_1.runtime_evidence import validate_runtime_evidence
+            validate_runtime_evidence(attempt_dir, expected_runtime_identity)
+        if contract is not None:
+            _snapshot_parameters(attempt_dir, "pre", contract)
+
         state_command = _ros_command(ROOT_PYTHON, CAMPAIGN_ROOT / "state_recorder.py",
                                      "--attempt-dir", str(attempt_dir))
+        if contract is not None:
+            state_command.extend(("--collection-contract-json", str(attempt_dir / "collection_contract.json")))
         v12_capture = workbook_source and source.get("protocol_version") == "1.2"
         if not v12_capture:
             state, handle = _spawn(state_command, attempt_dir / "state_recorder.log")
@@ -526,6 +703,8 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
 
         image_command = _ros_command(ROOT_PYTHON, CAMPAIGN_ROOT / "capture_streams.py",
                                      "--attempt-dir", str(attempt_dir), "--compression", "zstd")
+        if contract is not None:
+            image_command.extend(("--collection-contract-json", str(attempt_dir / "collection_contract.json")))
         if workbook_source and source.get("protocol_version") == "1.2":
             image_command.extend(("--protocol-version", "1.2"))
         images, handle = _spawn(image_command, attempt_dir / "capture_runner.log")
@@ -545,6 +724,10 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
             handles.append(handle)
             _wait_token(state, attempt_dir / "state_recorder.log", "STATE_READY", 45)
 
+        if contract is not None and contract["schema_version"] == "1.1":
+            from campaigns.stereo_v1_1.runtime_evidence import admit_runtime
+            admit_runtime(attempt_dir, expected_runtime_identity)
+
         controller_command = _ros_command(ROOT_PYTHON, CAMPAIGN_ROOT / "flight_controller.py",
                                           "--run-id", run_id,
                                           "--attempt-id", attempt_id,
@@ -555,6 +738,10 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
                                        "--protocol-version", source.get("protocol_version", "1.1")))
         if v12_capture:
             controller_command.extend(("--world-name", _workbook_environment_value(source, "world_name")))
+        if contract is not None:
+            controller_command.extend(("--collection-contract-json", str(attempt_dir / "collection_contract.json")))
+        elif descent_limit_mps is not None:
+            controller_command.extend(("--descent-limit-mps", str(descent_limit_mps)))
         controller_env = os.environ.copy()
         if v12_capture:
             # Installed gz-msgs10 Python bindings predate the user protobuf C
@@ -609,6 +796,12 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
         # Preserve GT coverage through the final image bag message.
         image_code = _stop_process(images, 90)
         state_code = _stop_process(state, 30)
+        if contract is not None and operator is not None and operator.poll() is None:
+            try:
+                _snapshot_parameters(attempt_dir, "post", contract)
+            except BaseException as exc:
+                snapshot_reason = f"{type(exc).__name__}: post-capture parameter snapshot: {exc}"
+                reason = snapshot_reason if reason is None else f"{reason}; {snapshot_reason}"
         operator_code = _stop_process(operator, 120)
         for handle in handles:
             handle.close()
@@ -616,20 +809,21 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
         if operator is not None and operator_code not in (0, 130) and reason is None:
             reason = f"operator stack exited with status {operator_code}"
 
-    if reason is None and image_code == 0 and state_code == 0:
+    if image_code == 0 and state_code == 0 and (reason is None or contract is not None):
         try:
             _postprocess(output_root, attempt_dir, run_id, attempt_id,
                          source if workbook_source else source["path_id"], development)
         except BaseException as exc:
-            reason = f"{type(exc).__name__}: postprocessing: {exc}"
+            processing_reason = f"{type(exc).__name__}: postprocessing: {exc}"
+            reason = processing_reason if reason is None else f"{reason}; {processing_reason}"
             print(f"{run_id}/{attempt_id}: {reason}", flush=True)
     if reason is not None:
         _write_new(attempt_dir / "runner_failure.json", {"reason": reason})
     checksum_path = _checksums(attempt_dir)
     qc = validate_attempt(attempt_dir, run_id, attempt_id,
                           planned_source=source if workbook_source else None)
-    if reason is not None and qc["status"] in ("VALID", "VALID_WITH_WARNINGS"):
-        qc["status"] = "INFRASTRUCTURE_FAILED"
+    if reason is not None and qc["status"] in ("VALID", "VALID_WITH_WARNINGS", "RAW_DATA_READY"):
+        qc["status"] = "RAW_DATA_INCOMPLETE" if contract is not None else "INFRASTRUCTURE_FAILED"
         qc["counted_in_39"] = False
         qc["counted_in_campaign"] = False
         qc["infrastructure_errors"].append("runner_lifecycle_failure")
@@ -637,6 +831,10 @@ def _run_one(output_root: Path, source: dict, *, development: bool = False) -> d
         qc["development"] = True
         qc["counted_in_campaign"] = False
         qc["counted_in_39"] = False
+    if contract is not None:
+        from campaigns.stereo_v1_1.collection_qc import write_dataset_manifest
+        dataset_manifest = write_dataset_manifest(attempt_dir, qc)
+        _append_checksum(attempt_dir, dataset_manifest)
     _write_new(attempt_dir / "qc_report.json", qc)
     _append_checksum(attempt_dir, attempt_dir / "qc_report.json")
     _write_new(attempt_dir / "runner_result.json", {
@@ -671,8 +869,9 @@ def _lock(output_root: Path):
 def _audit_valid(output_root: Path) -> dict:
     status = json.loads((output_root / "run_status.json").read_text())
     checked = 0
+    raw_checked = 0
     for slot in status["run_slots"]:
-        if slot["status"] not in ("VALID", "VALID_WITH_WARNINGS"):
+        if slot["status"] not in COMPLETE_STATUSES:
             continue
         attempt = slot["attempts"][-1]
         path = output_root / attempt["recording_path"]
@@ -684,7 +883,9 @@ def _audit_valid(output_root: Path) -> dict:
         if current["status"] != slot["status"] or not counted:
             raise RuntimeError(f"completed run fails fresh file/hash QC: {slot['run_id']}")
         checked += 1
-    return {"planned": status["planned_run_count"], "valid_readback": checked,
+        raw_checked += current["status"] == "RAW_DATA_READY"
+    return {"planned": status["planned_run_count"], "valid_readback": checked - raw_checked,
+            "raw_data_ready_readback": raw_checked, "completed_readback": checked,
             "status_counts": json.loads((output_root / "qc_summary.json").read_text())["status_counts"]}
 
 
@@ -708,7 +909,10 @@ def _reconcile_interrupted(output_root: Path, slot: dict) -> None:
             parts = line.split("  ", 1)
             if len(parts) == 2:
                 listed.add(parts[1])
-        complete = {"qc_report.json", "runner_result.json"}.issubset(listed)
+        required = {"qc_report.json", "runner_result.json"}
+        if _raw_only(slot):
+            required.add("dataset_manifest.json")
+        complete = required.issubset(listed)
     if complete:
         saved = json.loads(report_path.read_text(encoding="utf-8"))
         result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -723,7 +927,8 @@ def _reconcile_interrupted(output_root: Path, slot: dict) -> None:
         reason = "completed_attempt_status_commit_interrupted"
     else:
         qc = {"run_id": run_id, "attempt_id": attempt_id,
-              "status": "INFRASTRUCTURE_FAILED", "counted_in_39": False,
+              "status": "RAW_DATA_INCOMPLETE" if _raw_only(slot) else "INFRASTRUCTURE_FAILED",
+              "flight_status": "unknown" if _raw_only(slot) else None, "counted_in_39": False,
               "counted_in_campaign": False,
               "infrastructure_errors": ["runner_interrupted_before_complete_qc"],
               "protocol_errors": [], "warnings": []}
@@ -748,11 +953,15 @@ def main() -> int:
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--run-id")
     parser.add_argument("--development", action="store_true")
+    parser.add_argument("--descent-limit-mps", type=validated_descent_limit,
+                        help="Explicit MPC_Z_VEL_MAX_DN override for --development only")
     parser.add_argument("--frozen-workbook", action="store_true",
                         help="Use the existing frozen XLSX plan for one selected main or DEVELOPMENT run")
     args = parser.parse_args()
     if args.development and args.command != "run":
         parser.error("--development is only supported for one selected run")
+    if args.descent_limit_mps is not None and not args.development:
+        parser.error("--descent-limit-mps requires --development")
     if args.frozen_workbook and args.command != "run":
         parser.error("--frozen-workbook requires one selected run")
     output_root = args.output_root.resolve()
@@ -767,6 +976,10 @@ def main() -> int:
         return 0
     if not (output_root / "run_status.json").is_file():
         parser.error("run_status.json missing; initialize campaign status first")
+    current_plan_status = json.loads((output_root / "run_status.json").read_text(encoding="utf-8"))
+    raw_root = any(_raw_only(row) for row in current_plan_status.get("run_slots", []))
+    if raw_root and (args.command in ("all", "resume") or not args.frozen_workbook):
+        parser.error("raw collection roots require workbook_campaign run/resume or run --frozen-workbook")
     with _lock(output_root):
         if args.command == "run":
             if not args.run_id:
@@ -780,12 +993,15 @@ def main() -> int:
                 source = matches[0]
             else:
                 source = _source_manifest(args.run_id)
-            qc = _run_one(output_root, source, development=args.development)
+            options = {"development": args.development}
+            if args.descent_limit_mps is not None:
+                options["descent_limit_mps"] = args.descent_limit_mps
+            qc = _run_one(output_root, source, **options)
             if args.development:
                 unexpected_protocol = [item for item in qc["protocol_errors"]
                                        if item != "run_id_not_in_39_slot_manifest"]
                 return 0 if not qc["infrastructure_errors"] and not unexpected_protocol else 1
-            return 0 if qc["status"] in ("VALID", "VALID_WITH_WARNINGS") else 1
+            return 0 if qc["status"] in COMPLETE_STATUSES else 1
         _audit_valid(output_root)
         if _existing_sitl_processes():
             raise RuntimeError("Gazebo/PX4 process remains active; stop it before resume")

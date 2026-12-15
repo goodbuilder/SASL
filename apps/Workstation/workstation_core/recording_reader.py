@@ -10,6 +10,7 @@ from typing import Any
 
 from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_IDS
 from Workstation.workstation_core.strict_jsonl import sha256_file
+from Workstation.workstation_core.session_storage.schema import SOLVER_EVIDENCE_STREAMS
 
 
 ROLE_SOURCES = {
@@ -88,6 +89,9 @@ for _method_id in MEASUREMENT_METHOD_IDS:
         None,
         None,
     )
+
+for _evidence_key, (_evidence_role, _evidence_path, _evidence_identity) in SOLVER_EVIDENCE_STREAMS.items():
+    ROLE_SOURCES[_evidence_role] = (_evidence_key, None, None, None)
 
 LEGACY_PARQUET_SUFFIXES = {
     "raw/stereo_measurements": (
@@ -267,7 +271,7 @@ def _open_measurement_stream(
     descriptor = details.get(jsonl_key)
     storage_schema = str(manifest.get("schema") or "")
     is_jsonl_storage = storage_schema.endswith(
-        ("measurement-storage-v3", "measurement-storage-v4")
+        ("measurement-storage-v3", "measurement-storage-v4", "measurement-storage-v5")
     )
     if is_jsonl_storage and manifest.get("status") != "finalized":
         raise OSError("authoritative measurement generation is not finalized")

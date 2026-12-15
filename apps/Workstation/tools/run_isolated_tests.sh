@@ -2,7 +2,17 @@
 # Run software regression with loopback-only networking, including child workers.
 set -euo pipefail
 
-SASL_TEST_ROOT="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+SASL_TEST_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if ! SASL_TEST_ROOT="$(git -C "$SASL_TEST_SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)"; then
+    # Exported checkouts and detached copies may lack usable Git metadata.
+    # Resolve only this known repository layout; network isolation below is
+    # identical to the Git-backed entry point.
+    SASL_TEST_ROOT="$(cd -- "$SASL_TEST_SCRIPT_DIR/../../.." && pwd)"
+    if [[ ! -d "$SASL_TEST_ROOT/apps/Workstation/tests" || ! -f "$SASL_TEST_ROOT/tools/check_portable_paths.py" ]]; then
+        printf '%s\n' 'Cannot resolve the SASL test repository layout.' >&2
+        exit 2
+    fi
+fi
 SASL_TEST_PYTHON="${SASL_TEST_PYTHON:-$SASL_TEST_ROOT/.venv/bin/python}"
 if [[ ! -x "$SASL_TEST_PYTHON" ]]; then
     printf '%s\n' 'Workstation test environment missing. Run tools/setup_workstation_test_env.sh from the repository.' >&2

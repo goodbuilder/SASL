@@ -41,7 +41,8 @@ Matrix3 = tuple[Vector3, Vector3, Vector3]
 
 RAW_CAMERA_PIXELS = "raw_camera_pixels"
 NORMALIZED_IDEAL = "normalized_ideal"
-SUPPORTED_PNP_METHODS = ("ITERATIVE", "EPNP", "SQPNP", "IPPE", "ROBUST_LSQ")
+DEFAULT_PNP_METHODS = ("ITERATIVE", "EPNP", "SQPNP", "IPPE", "ROBUST_LSQ")
+SUPPORTED_PNP_METHODS = (*DEFAULT_PNP_METHODS, "AP3P", "P3P")
 SUPPORTED_REFINEMENTS = ("LM", "VVS")
 PNP_RANSAC_SEED_SEMANTICS = "opencv_rng_reset_before_each_solver_under_process_lock"
 
@@ -823,7 +824,7 @@ def solve_constrained_pose_least_squares(
 
 @dataclass(frozen=True)
 class PnpEnsembleConfig:
-    methods: tuple[str, ...] = SUPPORTED_PNP_METHODS
+    methods: tuple[str, ...] = DEFAULT_PNP_METHODS
     refinements: tuple[str, ...] = SUPPORTED_REFINEMENTS
     use_ransac: bool = True
     ransac_seed: int = 20260813
@@ -845,6 +846,8 @@ class PnpEnsembleConfig:
             raise ValueError(
                 f"unsupported PnP methods {sorted(unsupported)}; DLS/UPNP are intentionally not exposed"
             )
+        if methods == ("ROBUST_LSQ",):
+            raise ValueError("ROBUST_LSQ requires an explicitly configured base PnP seed method")
         if len(refinements) != len(set(refinements)) or set(refinements) - set(SUPPORTED_REFINEMENTS):
             raise ValueError("PnP refinements must be unique LM/VVS values")
         if type(self.use_ransac) is not bool:
@@ -1416,6 +1419,8 @@ class PnpPoseCandidate:
     jacobian_diagnostics: JacobianDiagnostics
     ransac_seed: int | None
     seed_semantics: str
+    hypothesis_solver: str = ""
+    consensus_refit_solver: str = ""
 
 
 @dataclass(frozen=True)
@@ -1518,6 +1523,14 @@ def _pnp_candidate_from_rt(
         residual_variance=variance,
         relative_rank_tolerance=config.jacobian_rank_relative_tolerance,
     )
+    hypothesis_solver, consensus_refit_solver = solver, "not_performed"
+    if solver == "ROBUST_LSQ":
+        hypothesis_solver, consensus_refit_solver = "ensemble_seed", "HUBER_LSQ"
+    elif config.use_ransac:
+        if solver not in {"AP3P", "P3P"}:
+            hypothesis_solver = "P3P" if len(objects) == 4 else "EPNP"
+        if len(objects) > 4:
+            consensus_refit_solver = "EPNP" if solver in {"AP3P", "P3P"} else solver
     return PnpPoseCandidate(
         candidate_id=f"{solver}/{refinement}{solution_suffix}",
         solver=solver,
@@ -1532,6 +1545,13 @@ def _pnp_candidate_from_rt(
         jacobian_diagnostics=diagnostics,
         ransac_seed=config.ransac_seed if config.use_ransac else None,
         seed_semantics=PNP_RANSAC_SEED_SEMANTICS if config.use_ransac else "not_used",
+        # OpenCV's legacy RANSAC flags select both hypothesis and consensus
+        # stages differently. In particular AP3P/P3P hypotheses are followed
+        # by EPNP consensus refitting for >4 inputs; they are not AP3P/P3P
+        # solutions over the entire correspondence set. Refinement remains
+        # separately recorded in ``refinement``.
+        hypothesis_solver=hypothesis_solver,
+        consensus_refit_solver=consensus_refit_solver,
     )
 
 
@@ -1540,7 +1560,15 @@ def solve_pnp_ensemble(
     *,
     config: PnpEnsembleConfig = PnpEnsembleConfig(),
 ) -> PnpEnsembleResult:
-    """Run reproducible ITERATIVE/EPNP/SQPNP candidates and LM/VVS refinements."""
+    """Run reproducible PnP pipelines and independently named refinements.
+
+    AP3P/P3P without RANSAC require exactly four correspondences and retain
+    every native solution. With RANSAC their minimal hypotheses are followed
+    by OpenCV's EPNP consensus refit for >4 input points. The candidate's
+    hypothesis_solver/consensus_refit_solver expose that pipeline contract.
+    NED object metres are converted to optical RDF pose; image residuals use
+    either native pixels with K,D or ideal normalized points with K=I,D=0.
+    """
 
     cv2 = _require_cv2()
     np = _require_numpy()
@@ -1619,6 +1647,32 @@ def solve_pnp_ensemble(
             continue
         try:
             flag = _pnp_flag(cv2, method)
+            if method in {"AP3P", "P3P"} and not config.use_ransac:
+                if len(objects) != 4:
+                    raise ValueError(
+                        f"{method} direct solve requires exactly four correspondences; "
+                        "use RANSAC for larger sets"
+                    )
+                ok_generic, rvecs, tvecs, _errors = cv2.solvePnPGeneric(
+                    objects, images.reshape(-1, 1, 2), camera_matrix, distortion, flags=flag,
+                )
+                if not ok_generic or rvecs is None or len(rvecs) == 0:
+                    raise ValueError(f"{method} generic solve returned no solutions")
+                inliers = tuple(range(len(objects)))
+                for index, (solution_rvec, solution_tvec) in enumerate(zip(rvecs, tvecs)):
+                    suffix = f"#solution-{index}"
+                    try:
+                        candidates.append(_pnp_candidate_from_rt(
+                            solver=method, refinement="NONE", rotation_vector=solution_rvec,
+                            translation_vector=solution_tvec, inlier_indices=inliers,
+                            correspondences=correspondences, config=config, solution_suffix=suffix,
+                        ))
+                        _refine_and_append(
+                            method, solution_rvec, solution_tvec, inliers, objects, images, suffix,
+                        )
+                    except Exception as exc:
+                        failures.append((f"{method}/NONE{suffix}", str(exc)))
+                continue
             if config.use_ransac:
                 with _OPENCV_RNG_LOCK:
                     cv2.setRNGSeed(config.ransac_seed)

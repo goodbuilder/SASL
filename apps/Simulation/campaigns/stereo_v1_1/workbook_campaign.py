@@ -29,6 +29,7 @@ from campaigns.stereo_v1_1.campaign_status import (
     initialize,
     revalidate_known_qc_regression,
 )
+from campaigns.stereo_v1_1.collection_contract import validate_collection_contract
 
 
 CAMPAIGN_ROOT = Path(__file__).resolve().parent
@@ -141,6 +142,16 @@ MANIFEST_V2_SHEET_FIELDS = {
 }
 MANIFEST_V2_SHEET_ORDER = tuple(MANIFEST_V2_SHEET_FIELDS)
 MANIFEST_V2_SCHEMA = "sweep_manifest_v2"
+COLLECTION_CONTRACT_FIELDS = (
+    "contract_id", "schema_version", "pipeline_mode", "px4_scope",
+    "required_descent_limit_mps",
+)
+MANIFEST_V3_SHEET_FIELDS = {
+    **MANIFEST_V2_SHEET_FIELDS,
+    "CollectionContract": COLLECTION_CONTRACT_FIELDS,
+}
+MANIFEST_V3_SHEET_ORDER = tuple(MANIFEST_V3_SHEET_FIELDS)
+MANIFEST_V3_SCHEMA = "sweep_manifest_v3"
 ENVIRONMENT_CONTRACT_REQUIRED_SETTINGS = frozenset({
     "source_world_asset", "installed_world_asset", "world_name",
     "lighting_background", "weather", "wind_setting",
@@ -602,7 +613,7 @@ def _read_manifest_workbook(source: Path, archive: zipfile.ZipFile,
     change_notes = generic_records("ChangeNotes", "change_id",
                                    ("change_id", "revision", "date", "summary", "reason", "source_ref"))
     environment_contract = []
-    if schema_version == MANIFEST_V2_SCHEMA:
+    if schema_version in (MANIFEST_V2_SCHEMA, MANIFEST_V3_SCHEMA):
         environment_contract = generic_records(
             "EnvironmentContract", "contract_id", ENVIRONMENT_CONTRACT_FIELDS
         )
@@ -670,7 +681,16 @@ def _read_manifest_workbook(source: Path, archive: zipfile.ZipFile,
             raise ValueError("the current workbook runner only supports an unconfigured world wind setting")
         if not by_setting["weather"]["declared_value"].startswith("no_new_weather_sweep; atmosphere="):
             raise ValueError("the current workbook runner only supports the existing atmosphere without a weather sweep")
+    collection_contract = None
+    if schema_version == MANIFEST_V3_SCHEMA:
+        collection_rows = tables["CollectionContract"]
+        if len(collection_rows) != 1:
+            raise ValueError("CollectionContract must contain exactly one metadata row")
+        if campaign["protocol_id"] != "stereo_calibration_campaign_v1_2":
+            raise ValueError("CollectionContract requires campaign protocol_id stereo_calibration_campaign_v1_2")
+        collection_contract = validate_collection_contract(collection_rows[0])
     return {
+        **({"collection_contract": collection_contract} if collection_contract is not None else {}),
         "path": source,
         "sha256": sha256_file(source),
         "schema_version": schema_version,
@@ -808,7 +828,7 @@ def _parse_full_numeric_rows(sheet_name: str, field_names: tuple[str, ...], rows
 
 
 def read_numeric_workbook(path: Path | str) -> dict:
-    """Read legacy v2 or shared-default/sparse-override v3 numeric workbooks."""
+    """Read numeric legacy workbooks and versioned sweep manifests (v1–v3)."""
     source = Path(path).expanduser().resolve()
     if source.suffix.lower() != ".xlsx" or not source.is_file():
         raise ValueError(f"workbook must be an existing .xlsx file: {source}")
@@ -845,9 +865,15 @@ def read_numeric_workbook(path: Path | str) -> dict:
                 schema_fields=MANIFEST_V2_SHEET_FIELDS,
                 schema_version=MANIFEST_V2_SCHEMA,
             )
+        elif observed_names == MANIFEST_V3_SHEET_ORDER:
+            return _read_manifest_workbook(
+                source, archive, sheet_targets, shared_strings,
+                schema_fields=MANIFEST_V3_SHEET_FIELDS,
+                schema_version=MANIFEST_V3_SCHEMA,
+            )
         else:
             raise ValueError(
-                "workbook tabs/order must match numeric v2 or v3 schema: "
+                "workbook tabs/order must match numeric v2/v3 or sweep manifest v1/v2/v3 schema: "
                 f"{observed_names}"
             )
 
@@ -1404,6 +1430,8 @@ def build_workbook_plan(path: Path | str) -> dict:
             "repetition": manifest["repetition"] if manifest else runs["repetition"],
             "seed_requested": manifest["seed_requested"] if manifest else None,
             "seed_policy": (workbook.get("campaign", {}).get("seed_policy", "none")),
+            "campaign_id": workbook.get("campaign", {}).get("campaign_id"),
+            "revision": workbook.get("campaign", {}).get("revision"),
             "seed_retry_policy": (workbook.get("campaign", {}).get("seed_retry_policy")),
             "role": manifest["role"] if manifest else "final_evaluation" if runs["use_for_final_evaluation"] else "calibration",
             "data_split": manifest["data_split"] if manifest else None,
@@ -1421,6 +1449,8 @@ def build_workbook_plan(path: Path | str) -> dict:
             "requirements": workbook.get("requirements", []),
             "offline_plan": workbook.get("offline_plan", []),
             "environment_contract": workbook.get("environment_contract", []),
+            **({"collection_contract": dict(workbook["collection_contract"])}
+               if "collection_contract" in workbook else {}),
             "reference_preview": {
                 "length_3d_m": reference["length_3d_m"],
                 "science_duration_s": reference["science_duration_s"],
@@ -1447,6 +1477,8 @@ def build_workbook_plan(path: Path | str) -> dict:
         "observation_contract": workbook.get("observation_contract", []),
         "offline_plan": workbook.get("offline_plan", []),
         "environment_contract": workbook.get("environment_contract", []),
+        **({"collection_contract": dict(workbook["collection_contract"])}
+           if "collection_contract" in workbook else {}),
         "change_notes": workbook.get("change_notes", []),
         "seed_policy": (workbook.get("campaign", {}).get("seed_policy")
                         if workbook.get("campaign") else
@@ -1527,6 +1559,7 @@ def execute_campaign(action: str, workbook_path: Path, output_root: Path) -> dic
 
     from campaigns.stereo_v1_1.campaign_run import (
         PILOT_IDS, _audit_valid, _existing_sitl_processes, _lock, _reconcile_interrupted, _run_one,
+        COMPLETE_STATUSES,
     )
 
     environment_report = output_root / "environment_report.json"
@@ -1551,7 +1584,7 @@ def execute_campaign(action: str, workbook_path: Path, output_root: Path) -> dic
             raise ValueError("run_status.json slots do not match the frozen workbook plan")
         for source in rows:
             slot = slots[source["run_id"]]
-            if slot["status"] in ("VALID", "VALID_WITH_WARNINGS"):
+            if slot["status"] in COMPLETE_STATUSES:
                 continue
             if slot["status"] == "PROTOCOL_DEVIATION":
                 attempt = slot.get("attempts", [])[-1] if slot.get("attempts") else {}
@@ -1567,7 +1600,7 @@ def execute_campaign(action: str, workbook_path: Path, output_root: Path) -> dic
                         attempt_dir, source["run_id"], attempt.get("attempt_id", ""),
                         planned_source=source,
                     )
-                    if fresh["status"] in ("VALID", "VALID_WITH_WARNINGS"):
+                    if fresh["status"] in COMPLETE_STATUSES:
                         revalidate_known_qc_regression(
                             output_root, source["run_id"], attempt["attempt_id"], fresh,
                         )
@@ -1579,21 +1612,21 @@ def execute_campaign(action: str, workbook_path: Path, output_root: Path) -> dic
                         f"{source['run_id']} remains a protocol deviation; "
                         "only the known workbook Vehicle QC regression can be revalidated automatically"
                     )
-                if slot["status"] in ("VALID", "VALID_WITH_WARNINGS"):
+                if slot["status"] in COMPLETE_STATUSES:
                     continue
             if slot["status"] == "RUNNING":
                 _reconcile_interrupted(output_root, slot)
                 refreshed = json.loads((output_root / "run_status.json").read_text(encoding="utf-8"))
                 slot = next(row for row in refreshed["run_slots"] if row["run_id"] == source["run_id"])
-                if slot["status"] in ("VALID", "VALID_WITH_WARNINGS"):
+                if slot["status"] in COMPLETE_STATUSES:
                     continue
             qc = _run_one(output_root, source)
-            if qc["status"] not in ("VALID", "VALID_WITH_WARNINGS"):
+            if qc["status"] not in COMPLETE_STATUSES:
                 raise RuntimeError(f"stopping workbook campaign after {source['run_id']} {qc['status']}")
             status = json.loads((output_root / "run_status.json").read_text(encoding="utf-8"))
             slots = {row["run_id"]: row for row in status["run_slots"]}
         audit = _audit_valid(output_root)
-    return {"status": "WORKBOOK_CAMPAIGN_COMPLETE" if audit["valid_readback"] == audit["planned"]
+    return {"status": "WORKBOOK_CAMPAIGN_COMPLETE" if audit.get("completed_readback", audit["valid_readback"]) == audit["planned"]
             else "WORKBOOK_CAMPAIGN_PARTIAL", "workbook_sha256": plan["workbook_sha256"],
             **audit}
 
@@ -1623,6 +1656,8 @@ def main() -> int:
         "workbook_sha256": plan["workbook_sha256"],
         "campaign": plan.get("campaign"),
         "environment_contract": plan.get("environment_contract", []),
+        **({"collection_contract": plan["collection_contract"]}
+           if "collection_contract" in plan else {}),
         "offline_plan": plan.get("offline_plan", []),
         "planned_run_count": plan["planned_run_count"],
         "seed_policy": plan["seed_policy"],

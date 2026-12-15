@@ -29,6 +29,43 @@ StereoWIRIS shall not assume only one subsystem is used at a time. Typical work 
 
 These are user jobs, not top-level tabs.
 
+### GCS live position reports
+
+In `Settings > GCS`, enter the receiving IPv4 address and UDP port (default
+`127.0.0.1:5006`). Select a dedicated Method. If it has multiple solver
+configurations, use Refresh and select one explicitly. There is no fallback to
+another measurement or recording method. Save persists the settings. Apply
+uses them for this session. Auto TX defaults to on and starts with a configured
+Method at launch or when changed settings are applied. An empty Method waits for
+operator selection. Start TX uses the visible values. Stop TX unlocks editing
+and ends this transmission session. Clear Auto TX and Save to disable startup.
+
+Sent and Hz show local UDP sends and the count in the last second. Confirm
+receipt on the GCS. Errors include socket and geoid failures. Dropped counts
+full-queue rejections. The packet display retains the last sent sample while
+waiting. See [GCS reports](../../README.md#gcs-live-udp-reports) for setup,
+measurement assumptions and the recording contract.
+
+### Manual GCS test reports
+
+Stop TX first. In `Settings > GCS > Source` choose `Test · Fixed position` or
+`Test · Drone Pixhawk`. Check the destination before sending. The seven-field
+protocol carries no test marker, so the receiver sees an ordinary detection.
+Use a dedicated test receiver. Test inputs are session-only. Auto TX applies
+only to live measurements. Both modes use the visible destination.
+
+- Fixed position takes WGS84 latitude and longitude in degrees and MSL metres.
+- Drone Pixhawk reads the current Drone connection's GLOBAL_POSITION_INT.
+  It sends WGS84 latitude and longitude in degrees and converts alt from
+  millimetres to MSL metres for detected_alt. No offsets, relative_alt or
+  additional geoid correction are applied.
+
+Send Once attempts a single report. Start Test repeats at the selected rate
+(1–50 Hz, default 10 Hz). In Drone mode this is a maximum polling rate.
+Only a new sample received within one second is eligible on each tick.
+Stop Test or leave the GCS tab to end repetition. Select Live measurement
+and press Start TX to resume normal reporting.
+
 ## 4. Startup and Readiness
 
 Goal: determine whether the system is ready.
@@ -108,7 +145,13 @@ and the first transition to `LIVE` do not start a snapshot. Until the operator p
 side-specific Refresh command, the rows remain `PARAM readback 대기 중`. Reset/apply/save keeps its
 explicit verification readback.
 
-Network selection follows `Find network -> select physical NIC -> Assign Camera NIC/P1/P2 -> review
+For P1/P2 on Wi-Fi, use `Find network` on a trusted LAN. A GCS heartbeat requests
+relay replies on UDP 14550/14551 and configured local endpoints. Select a Wi-Fi row by
+IP, port and PX4 sysid. The matching Assign button saves the Ethernet transport and
+relay URL (udpout or fixed-port wifi). Press Connect on that board. Active UDP rows use existing heartbeat evidence.
+Disconnect first to probe an occupied service port.
+
+Wired network selection follows `Find network -> select physical NIC -> Assign Camera NIC/P1/P2 -> review
 exact before/after roles, addresses, routes and active owners -> confirm/authenticate -> readback ->
 device evidence`. Discovery remains read-only and lists every current wired NIC, including link-down
 or address-less choices; one combined NIC and arbitrary multi-NIC splits use the same table.
@@ -310,7 +353,7 @@ comparison remain analysis evidence rather than a hidden calibration truth.
 
 ### Alignment R,t method workflow
 
-`Baseline Yaw90` is appended to the existing method tabs. Its live views replace the visible
+`Baseline Yaw90` is the leftmost Alignment Method tab, immediately before `Mountain + GNSS`. Its live views replace the visible
 frozen-reference/candidate regions only while selected, retaining their objects and operator state.
 Observe P1→P2 azimuth plus ∠Dr–P1–P2 / ∠Dr–P2–P1 in the fixed GNSS table alongside the P1/P2
 Roll/Pitch table and camera pair. Iterate yaw aiming and physical leveling; no 0° target column or
@@ -318,6 +361,73 @@ automatic completion gate is added. Center line is local display chrome, now rem
 Calibration. Reverse Apply/Save has moved from Measurement Settings; run transitions lock edits.
 The original Telemetry midpoint table is retained as collapsed reference data in this tab.
 Pixhawk's shared direction/alignment and Drone geometry displays remain available.
+
+#### Baseline Yaw90 physical alignment procedure
+
+Method: `Pixhawk R/P + GPS baseline yaw (90°)` (`pixhawk_rp_gps_baseline_yaw`).
+The purpose is to establish a GNSS-referenced aiming direction physically before using
+baseline-perpendicular yaw in stereo measurement. Here `Drone` is the Pixhawk connected
+through Telemetry Radio whose GNSS is used as the alignment target; it does not require
+an airborne vehicle. Aim at the physical Drone GNSS target, not the radio link itself.
+
+1. Connect P1/P2 and Drone Pixhawk/GNSS, select the intended P1/P2 GNSS receivers, and
+   confirm source state, age and fix evidence. P1→P2 is the selected antenna baseline in
+   local NED `[North, East, Down]` metres.
+2. Open `Alignment > Baseline Yaw90`. For the left camera, place the stationary Drone
+   GNSS target so that `∠Dr–P1–P2 = 90°` in the main GNSS table. The vertex is P1:
+   P1→Drone must be horizontally perpendicular to P1→P2. Enable `Preview` and
+   `Center line`, then physically aim the left camera so Drone GNSS lies on its
+   image's central line. Keep this left-camera alignment fixed.
+3. Move Drone GNSS to a second stationary location so that `∠Dr–P2–P1 = 90°`.
+   The vertex is now P2: P2→Drone must be horizontally perpendicular to P2→P1.
+   Aim the right camera on its image Center line. Choose the same facing side of
+   the baseline as for the left camera; two 90° vertex angles alone also permit
+   opposite-facing cameras. Iterate rig leveling while observing P1/P2 Roll/Pitch.
+   The collapsed `중앙점 기준 참고 정보` is diagnostic only: its midpoint line angle
+   is not the alignment target. The display overlay does not certify alignment;
+   display zoom does not change optical zoom or source pixels.
+4. Check `Yaw preview` against the actual facing direction. Auto uses available P1/P2
+   Pixhawk yaw references to choose between baseline azimuth −90° and +90°. Inspect
+   disagreement, low-margin and stale-reference warnings. If the opposite branch is
+   required, change `Reverse baseline yaw branch` while measurement/detection is stopped;
+   `Apply` changes the current setting and `Save` also persists it. Without a yaw
+   reference, Reverse explicitly forces the +90° branch.
+5. In Measurement, select `Pixhawk R/P + GPS baseline yaw (90°)`, check readiness, then
+   use `측정 시작` / `측정 종료`. Each camera retains its own Pixhawk roll/pitch; both use
+   the selected common yaw. Record the alignment setup and input quality with the run.
+
+The physical procedure aligns the two cameras sequentially using two Drone positions,
+not simultaneously toward one finite-distance point on the midpoint perpendicular.
+With P1/P2 at NED `[0,-B/2,0]` / `[0,+B/2,0]` m, illustrative target placements
+`[D_left,-B/2,0]` / `[D_right,+B/2,0]` m (positive horizontal distances) make both
+camera-forward horizontal directions North. The two vertex angles are 90° and the
+ideal yaw difference is 0°, even when the distances are finite and unequal.
+The convergence expression `atan(B/(2D))` describes a different, simultaneous
+midpoint-target setup and must not be attributed to this operating procedure.
+GNSS-to-visible-target offsets, antenna-to-optical-center offsets and the nominal
+camera–Pixhawk mount relationship are retained assumptions, not parameters estimated
+by yaw90. The method does not estimate their errors.
+
+Operator completion means the GNSS perpendicular placement, visual center-line aiming
+and facing branch have been checked with usable input evidence; there is no automatic
+alignment pass/fail gate. No numerical field alignment tolerance or accuracy acceptance
+threshold is established here. For an accuracy experiment, record `B`, each camera-to-target horizontal distance, both vertex-angle
+deviations from 90°, visual aiming residual, source quality and Reverse state, and predefine
+acceptance tolerances plus independent position-error criteria. Readiness or a small
+90° deviation alone is not an accuracy pass. Drone GNSS is installation reference data,
+not a required input to the runtime yaw branch calculation or independent ground truth.
+The GNSS antenna-midpoint local-level FRD reference is distinct from camera optical RDF
+and the public optical baseline-center FRD measurement output.
+
+For Drone Rotation/Multi-view observations, the operator moves the target to diverse
+positions and waits for it to remain stationary and settle before each Capture.
+Under this protocol, timestamp mismatch within a stationary interval does not cause
+motion-induced position mismatch. GNSS scatter and image association still remain
+evidence. Spatial diversity is an existing collection condition, not a missing step.
+Evaluation positions may be excluded from the solve; outlier exclusion is a valid
+analysis option, but excluded IDs and rules must be recorded. Nominal camera–Pixhawk
+alignment remains a declared assumption; extra reference sensors are not required
+by this procedure.
 
 Select `Alignment` in Navigation. Common readiness and frozen-reference controls appear above six
 promoted method tabs; there is no separate `Optical pose` Navigation item or outer `R,t methods`
@@ -716,3 +826,8 @@ If measurement becomes unavailable during recording, preserve recording state, s
 In Data → Status, select Drone, choose Find Network or Find USB, inspect the source and SYS/COMP, then Use selected and Connect target. Use selected edits only the draft. Save persists preferences separately. Candidate identity expires after30s and is revalidated at Connect. Manual endpoint input remains available; UAM stays DEFERRED without discovery.
 
 Observe heartbeat and GPS/ATTITUDE freshness separately. No heartbeat, no GPS, invalid fix, stale data, busy resource and identity mismatch retain distinct feedback. Stop before changing an active connection/platform. Discovery cancellation and Stop complete before another Target operation starts. No startup auto-connect or automatic retry occurs.
+
+
+## Live Drone GNSS calibration
+
+Calibration > 실시간 Drone GNSS 보정에서 좌우 영상/객체 인식을 보며 보정 시작→드론 이동→자동 임시 모델/새 관측 오차 갱신→보정 종료→파일 저장을 수행한다. 기준은 Drone Pixhawk/Telemetry의 비행 드론 GPS1이다. 일반 Measurement를 시작해야만 보정할 수 있는 흐름이 아니다. 저장/사용과 임시 모델은 분리한다. [운영·시간·좌표·복구 상세](../LIVE_DRONE_GNSS_CALIBRATION.md).

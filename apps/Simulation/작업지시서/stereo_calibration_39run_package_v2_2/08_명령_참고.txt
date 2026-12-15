@@ -1,0 +1,34 @@
+v2.2 명령 참고. Simulation cwd. 작성 세션은 SITL/live preflight/비행 미실행.
+WORKBOOK=config/campaign/raw39_v2_2/collection_manifest_v3.xlsx
+NEW_ROOT=recordings/stereo_v1_1/paper1_raw39_v2_2
+PY는 검증된 환경 Python. PX4_DIR는 실행 세션에서 실제 checkout으로 명시 공급한다.
+
+[정적 계획]
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py plan --workbook "$WORKBOOK"
+[파일 초기화: 다음 실행 세션]
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py initialize --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+[live preflight: SITL+짧은 capture, 순수 정적 검사 아님]
+"$PY" campaigns/stereo_v1_1/campaign_preflight.py --workbook "$WORKBOOK" --output-root "$NEW_ROOT" --action all
+[pilot 단일 실행: 다음 세션, 네 개 순서 유지]
+"$PY" campaigns/stereo_v1_1/campaign_run.py run --output-root "$NEW_ROOT" --run-id G0-P0-R01 --frozen-workbook
+같은 문법으로 G0-P4-R01, G0-V0-R01, G1-P4-R01을 순차 검증한다.
+[나머지 전체 / 재개]
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py run --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py resume --output-root "$NEW_ROOT"
+[저장 원자료 QC: 비행 아님]
+"$PY" campaigns/stereo_v1_1/campaign_run.py qc --output-root "$NEW_ROOT"
+
+별도 --raw-only 옵션은 없다. frozen planned_source.collection_contract가 raw_only 경로를 결정한다.
+--descent-limit-mps development override를 새 formal 계약 대신 사용하지 않는다.
+campaign_run all/resume의 legacy source-manifest 경로를 새 workbook 전체 실행과 혼동하지 않는다.
+YOLO replay/analyze_campaign/MC100 명령은 이 수집 지시서의 범위가 아니다.
+사용 전 현 --help와 구현 검증 원장을 확인한다. 이 파일만으로 live readiness를 보장하지 않는다.
+
+계약 1.1의 실행 증거·사전 차단은 runner가 처리한다. raw_evidence_dir을 수동 우회하거나 계약 JSON을 1.0으로 수정하지 않는다. 수동 복구는 01 체크리스트이며 자동 복구·상태 승격 명령은 없다.
+
+[다음 실행 세션: 설치 ROS overlay 반영, 비행 아님]
+프로젝트 기존 colcon 환경/절차로 stereo_ground_sim을 재빌드하고 overlay를 적용한다.
+colcon build --packages-select stereo_ground_sim --symlink-install
+source install/setup.bash
+sha256sum stereo_ground_sim/launch/stereo_ground_sim.launch.py install/stereo_ground_sim/share/stereo_ground_sim/launch/stereo_ground_sim.launch.py
+source/installed launch 및 workbook에 동결한 world의 일치를 확인한 뒤에만 live preflight로 진행한다. 이 authoring 세션에서는 재빌드/설치본 qualification을 수행하지 않았다.

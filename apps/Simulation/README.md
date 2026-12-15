@@ -88,14 +88,6 @@ Gazebo Python bindings with the pure-Python protobuf backend. Before transit,
 v1.2 first verifies a 10 m vertical rise in local NED and world ENU while limiting
 horizontal drift; this startup procedure does not change the science reference.
 
-The short no-flight camera/storage probe writes a private scenario at the first
-workbook reference-path point in world ENU `[east,north,up]` and holds that probe
-target static. It does not alter the workbook's vehicle spawn, arm PX4, or count
-as a campaign run; the target stays visible while image rates and storage usage
-are measured. `scripts/ensure_yolo_runtime.sh` prepares the app `.venv` and installs
-the pinned campaign controller requirements, including MAVLink control and PX4
-Kconfig support. Its CUDA device check remains required before campaign execution.
-
 Failed checks do not automatically relax the protocol. Preflight storage
 estimation includes configured entry/readiness/landing bounds and a reserve.
 The legacy landing-status receipt is not proof of ground contact. Structured
@@ -104,15 +96,11 @@ science completion and the 5 s final hold are separate from clean owned-process
 shutdown and recorder flush. Earlier `landing_confirmed` events from this legacy
 helper must not be used as landing truth.
 
-For `xlsx_all` and `xlsx_resume`, the run action continues after all 39 slots pass
-source QC: it runs the frozen offline analysis with 100 Monte Carlo trials, audits
-the analysis, then writes `reports/stereo_v1_2_summary_report_ready_v3.xlsx` and
-its input-hash manifest under the campaign output. The analysis freezes path
-selection before opening V0 position errors. An incomplete campaign defers all
-three downstream steps until resume reaches 39 valid runs. `xlsx_plan` remains a
-no-flight plan check. Report raw collection, estimator implementation and final
-evaluation separately; see the [v1.2 campaign evidence](docs/changes/20261011-manifest-sweep/verification.md)
-and [fresh V3 implementation record](docs/changes/20261021-report-workbook-supplement/verification.md).
+This command's completion scope is raw collection, QC and handoff. `OfflinePlan`
+remains downstream-analysis metadata: `xlsx_all` does not run calibration or open
+V0 positioning errors. Report raw collection, estimator implementation and final
+evaluation separately; see the v1.2 audit and subsequent implementation evidence
+in [the verification ledger](docs/changes/20261011-manifest-sweep/verification.md).
 
 The offline `IMAGE_HUBER_GAUSSIAN_SENSOR_PRIORS` objective estimates camera
 attitudes with fixed measured optical centers. It assumes declared Gaussian
@@ -196,12 +184,9 @@ which validates and displays the configured campaign without starting SITL. Set
 `development` for a non-counted pilot, `all` to collect the
 39 raw slots, or `all_results` to run preflight, collect/QC all 39 slots, and
 produce the offline analysis. `resume` continues valid incomplete work and
-starts analysis when all 39 slots pass source QC. The v1.2 workbook actions
-`xlsx_all` and `xlsx_resume` likewise run the 100-trial analysis, analysis audit,
-and fresh V3 workbook export after all 39 slots are valid. `reprocess` analyzes
-an existing 39-run dataset without starting SITL. `preflight`, `qc`, and the
-separate `legacy_sweep` action are also available. `report_v3` remains the
-historical report-only route pinned to the archived analysis inputs.
+starts analysis when all 39 slots pass source QC. `reprocess` analyzes an
+existing 39-run dataset without starting SITL. `preflight`, `qc`, and the
+separate `legacy_sweep` action are also available.
 
 ### Inputs/Outputs and Interfaces
 
@@ -221,9 +206,7 @@ explicit run list and order; the runner does not create a factor cross-product.
 `xlsx_all` writes under `recordings/stereo_v1_1/<output_id>`: `run_status.json`
 tracks the 39 slots, `manifest_actual.json` records attempts and seeds, raw
 captures live under `원본_실행별/`, and YOLO/GT derivatives live under
-`파생_재처리/`. Once all slots pass QC, the same output also receives the
-versioned analysis, audit evidence, and the V3 XLSX plus `.manifest.json` with
-SHA-256 hashes for the analysis and run artifacts used in the report.
+`파생_재처리/`.
 
 ### Operational Rules
 
@@ -244,43 +227,31 @@ conservative envelope is about 2.4874 × 2.4874 × 1.3348 m. These are source-ge
 bounds, not in-flight visible dimensions. Source and installed mesh/SDF hashes
 match; the measurement, component bounds and reproducible source are in
 [the geometry evidence](recordings/stereo_v1_1/paper1_v1_2_001/source_evidence/vehicle_geometry_v12_001/geometry_report.json).
-The `x500_2m` semantic vehicle reference now uses
-`project_defined_vehicle_reference_at_visual_height_midpoint_v1`:
-`base_link` FLU `[forward,left,up]` translation `[0,0,-0.35910692405]` m,
-identity rotation. The visual Z bounds are `[-1.0265138481, 0.3083]` m;
-their midpoint is the reference Z, with X/Y unchanged. This fixed body-attached
-point is the midpoint of the upright visual height, not a mass center, image
-bounding-box center, or a recomputed world AABB center during flight.
+Both `x500_2m` and `x500_15m` use
+`project_defined_vehicle_reference_at_base_link_origin`: `vehicle_reference_link`
+coincides with `base_link`, with FLU `[forward,left,up]` translation `[0,0,0]` m
+and identity rotation. This restores the original reference definition.
 
-Method/purpose: place the evaluation reference halfway between the visual top
-and bottom. Inputs are the checked-in SDF/DAE geometry and the Gazebo base-link
-world pose. The adapter publishes `p_W_ref = p_W_base + R_W_base * offset_base`
-in world ENU `[east,north,up]` metres, preserving the simulation stamp and XYZW
-orientation. It applies the offset once, before GT interpolation; RViz mesh
-placement remains at the base-link pose. Acceptance checks compare the SDF
-reference against the mesh-derived midpoint and exercise level, 90-degree
-pitch/roll and metadata recording for both supported models.
-This only changes the evaluation/Simulation-oracle reference, not runtime
-measurement inputs, flight dynamics, mesh geometry, or PX4/GPS origin.
+Method/purpose: evaluate positions at the Gazebo base-link origin. The adapter
+composes the model world pose with the base-link relative pose and publishes
+`p_W_ref = p_W_base` in world ENU `[east,north,up]` metres, preserving the
+simulation stamp and XYZW orientation. The semantic frame is not a separate
+mass-bearing link. RViz mesh placement remains at the base-link pose.
+Acceptance checks cover both SDF frames, level and 90-degree pitch/roll poses,
+real ROS serialization with synthetic Gazebo input, and recording metadata.
+Runtime measurement inputs, flight dynamics, visual geometry and PX4/GPS
+origins retain their existing contracts.
 
-`x500_15m` uses the same height-midpoint definition with its own FLU offset
-`[0,0,-2.297088218875]` m. Its visual Z bounds are
-`[-6.19487643775,1.6007]` m (height `7.79557643775` m), giving equal
-`3.897788218875` m distances above and below the reference. These are current
-SDF/DAE dimensions, not dimensions inferred from the model name. Its navsat
-remains at base_link, `+2.297088218875` m above the new reference in local FLU.
-The former zero-offset qualification anchor remains historical and cannot
-certify this new reference; its frozen hashes/provenance are not rewritten.
-
-New `ground_truth.jsonl` rows record the definition and FLU offset. Older
-recordings and their frozen SDF hashes retain the base-link-origin definition;
-do not relabel or mix them with midpoint-reference runs without an explicit
-attitude-aware conversion. Restart/rebuild the Simulation overlay for new
-runs. Historical geometry evidence linked above predates this frame change;
-its visual bounds remain applicable, its reference definition and SDF hash do not.
-The declared simulated navsat stays at base_link, so its reference-relative
-translation is now `[0,0,+0.35910692405]` m in FLU. The physical GNSS antenna
-lever arm remains unknown/null.
+New `ground_truth.jsonl` rows record the base-link-origin definition and zero
+FLU offset. Existing recordings retain their recorded definition and source
+hashes. In particular, historical midpoint runs have offsets
+`[0,0,-0.35910692405]` m for `x500_2m` and `[0,0,-2.297088218875]` m for
+`x500_15m`; do not relabel or combine them with origin-reference runs without
+an explicit attitude-aware conversion. A return to the same reference name
+does not requalify historical results: frozen source hashes still have to match.
+Restart/rebuild the Simulation overlay for new runs. The declared simulated
+navsat remains at base_link and therefore has zero reference-relative
+translation; the physical GNSS antenna lever arm remains unknown/null.
 
 Plan-stage `Requirements` are evaluated by `xlsx_plan`. Required
 `ArtifactContract` rows and `ObservationContract` fields feed per-run QC.
@@ -291,10 +262,9 @@ weather and wind declaration. XLSX preflight checks both copies, verifies the
 declared world and no-wind condition, and records the parsed lighting and
 atmosphere snapshot. The current world has an adiabatic atmosphere and no
 explicit wind element or wind plugin. `OfflinePlan.trial_count` is handoff
-metadata. `xlsx_plan` does not run offline analysis; `xlsx_all` and
-`xlsx_resume` require `STEREO_V1_1_MC_TRIALS=100` and analyze only after all 39
-slots pass source QC. The fixed-protocol `resume`, `all_results` and `reprocess`
-actions use that environment value when they launch analysis.
+metadata; `xlsx_*` actions do not run offline analysis and ignore
+`STEREO_V1_1_MC_TRIALS`. The fixed-protocol `resume`, `all_results` and
+`reprocess` actions use that environment value when they launch analysis.
 
 ### Known Limitations and Workarounds
 
@@ -334,6 +304,122 @@ versioned results are under `analysis_versions/<analysis-id>/`, with
 comparison stays explicitly unmet when a run has fewer than 200 unique
 time-stratified pairs.
 
+New calibration results record `initial_phi_theta_psi_rad` from the solver's
+actual starting vector alongside `initial_R_WC` and the final estimated angles.
+After the analysis freeze, each evaluation row adds `attitude_trace` to compare
+the recorded actual camera pose, initial angles, final angles and signed errors
+for each camera. Actual angles come from recorded Gazebo camera-link FLU
+quaternions converted to optical RDF-to-world ENU rotations, with the source
+`camera_truth.json` SHA-256 retained. They are evaluation evidence, never added
+to estimator inputs or used to choose its initial values.
+
+Trace values are degrees: optical-forward roll, elevation correction relative
+to the nominal 20 degrees, and clockwise North-to-East heading. For G1's primary
+case the physical headings are left +0.5/right -0.5 degrees, while both solver
+initial headings remain zero. The trace reports actual recorded values instead
+of substituting those nominal settings. Its JSON fields are flattened into the
+existing XLSX Evaluation sheets; evaluation CSVs include columns such as
+`left_actual_yaw_heading_deg`, `left_initial_yaw_heading_deg` and
+`left_estimated_yaw_heading_deg`, plus initial-kind and record-kind labels.
+An unexecuted fit preserves any requested yaw as `REQUESTED_NOT_EXECUTED`, with
+no invented final estimate. M0 is a sensor-only baseline and ORACLE is a truth
+reference, so neither is labelled as a fitted result. Unavailable angles and
+vertical-axis decompositions are null, not zero. Older immutable results are
+not rewritten; new analysis versions produce these fields.
+
+For a read-only altitude diagnostic after the existing analysis freeze, run
+from `apps/Simulation` with a new output directory outside the raw campaign:
+
+```bash
+python3 -m campaigns.stereo_v1_1.diagnose_altitude_tracking \
+  --campaign-root recordings/stereo_v1_1/paper1_v1_2_001 \
+  --output-dir outputs/altitude_tracking_check_001
+```
+
+This compares all five G0 P0 and V0 repetitions. It verifies the freeze,
+campaign metadata and each used input's recorded hash before reading V0
+performance. Saved trajectory references and Gazebo GT are aligned at control
+simulation timestamps, with no extrapolation or cross-epoch interpolation.
+PX4 world Up is `recorded_origin_up - local_down`. PX4 remains the cached
+observation used at that tick; its uORB acquisition clock is not equated to
+Gazebo time. Reset/origin mismatches fail, missing GT stays unavailable, and
+raw PX4 timestamp matches and latest-clock age are reported separately.
+
+The JSON preserves source hashes, interpolation inputs, signed differences,
+RMSE and cruise-speed evidence. The optional `scripts/plot_altitude_tracking.py`
+uses Matplotlib for a P0/V0 repetition-3 figure. The optional
+`scripts/build_altitude_tracking_workbook.mjs` uses Codex's bundled
+`@oai/artifact-tool` to produce a formula-traceable XLSX; it is not a dependency
+of the simulator or the standard-library diagnostic. It takes the JSON path
+and an output directory. The XLSX recalculates height transforms, differences,
+RMSE and cruise averages; source/bracket selection is fixed code-produced input.
+The diagnostic does not change flight gains, speed limits or historical data.
+
+Before the campaign controller sends any mode or arm command, it requests
+`MPC_Z_VEL_MAX_DN` from the identified PX4 system/component using MAVLink
+`PARAM_REQUEST_READ`. `descent_limit_readback.json` records the sender, exact
+parameter ID, REAL32 type, positive finite value, request/receipt host times,
+bounded retry count and ignored responses. Queued pre-request responses are
+discarded; cancellation and the deadline are checked again after each receive.
+MAVLink parameter reads have no transaction ID, so arrival after a request is
+recorded evidence rather than proof that a delayed packet could not exist.
+
+The report compares that observed value with the saved reference's maximum
+`max(0,-velocity_world_enu_mps[2])` in m/s. Results are
+`REFERENCE_WITHIN_LIMIT`, `LIMIT_BELOW_REFERENCE` or `UNVERIFIED`; a sufficient
+limit is not a guarantee of tracking accuracy. This stage is diagnostic only:
+it sends no parameter writes, changes no reference/gains and does not introduce
+an automatic flight-admission gate. The file hash and result summary also appear
+in `controller_result.json` and `events.jsonl`. `--preflight-only` includes the
+same readback before returning without mode/arm commands. Cancellation still
+stops the controller, and missing/invalid parameter responses are never replaced
+by the configured waypoint value or a presumed firmware default.
+
+A standalone read against an already running, exclusively owned MAVLink
+connection is available with `python3 -m
+campaigns.stereo_v1_1.descent_limit_readback --connect <endpoint>
+--reference-json <saved-reference.json> --report <new-report.json>`.
+Do not run a second reader on the campaign controller's port concurrently.
+Connection/heartbeat failure and cancellation are saved as unverified outcomes.
+For software verification, `scripts/verify_descent_limit_px4_replay.py` accepts
+an existing pinned PX4 tree, a stored parameter file, a saved reference and a
+new output directory. It copies the parameter file to an isolated instance,
+runs an internal SIH clock and disarmed Commander for MAVLink, and shuts down
+only its own process. It performs no flight or parameter-write commands and
+checks that the original parameter file is unchanged. This replay does not
+certify the value used during historical flights or a future full Gazebo run.
+
+An explicitly authorized development override uses
+`campaign_run run --development --frozen-workbook --descent-limit-mps 2.0`
+with the usual `--output-root` and `--run-id` arguments. The runner rejects this
+override for counted campaign runs. `descent_limit_application.json` records the
+original read, requested REAL32 value, target-specific SET response and separate
+readback. The controller does not proceed to origin admission, mode change or
+arm unless the requested value is confirmed (or was already set). A write with
+uncertain outcome leaves the current value unavailable; its original value is
+retained only as history. Default execution continues to perform read-only
+diagnostics. The applied PX4 parameter may persist and is not automatically
+restored. Each development condition must therefore be requested explicitly.
+
+The separate development workbook
+`config/campaign/development/descent_limit_comparison.xlsx` binds the inspected
+current world. It differs from the original input workbook only in the six
+EnvironmentContract world-hash cells; its provenance sidecar records the change.
+Current-world differences are visualization flags and camera-body visual scale;
+physics, sensors, paths, seeds and other workbook conditions are unchanged.
+This is a development experiment, not a relabeling of the old paper dataset.
+
+After completing the two P0 and two V0 development conditions (1.5 and 2.0 m/s),
+`python3 -m campaigns.stereo_v1_1.compare_development_descent_limits
+--development-root <development-campaign-root> --output-dir <new-report-dir>`
+checks each attempt's source hashes, actual setting, completion and uncounted
+development QC. It also checks matching paired reference/parameters, source code,
+environment report and requested seed. It produces a comparison JSON for the
+optional `scripts/build_descent_limit_comparison.mjs` formula workbook and
+`scripts/plot_descent_limit_comparison.py` figure. One flight per condition is a
+development comparison; repeatability and paper-level results require their own
+complete experiment and analysis.
+
 Campaign analysis also independently fits the same A/B/C variants from a
 camera-RTK GPS yaw90 initialization. Each new analysis writes two separate
 workbooks, `existing_yaw_results.xlsx` and `gps_yaw90_results.xlsx`, containing
@@ -362,27 +448,12 @@ checks the source while writing versioned results under the selected output.
 The source root must contain its 39-slot status, attempt files, and campaign
 manifests. Keep output IDs unique for new collections.
 
-`config/simulation.env` defaults to `xlsx_plan`, which does not run offline
-analysis. The dedicated `config/campaign/paper1_v1_2.env` selects `xlsx_all`;
-after 39 valid runs it launches the 100-trial analysis, audit and V3 export.
-`STEREO_V1_1_MC_TRIALS=100` is also the default for fixed-protocol `resume`,
-`all_results` and `reprocess`. A shorter trial count is only for development
-verification and must not be reported as the full Monte Carlo result. The legacy
-20-case attitude sweep remains an independent action and is not a substitute for
-the 39-slot protocol.
-
-To rebuild the archived report-ready workbook v3 from its historical freeze, set
-`STEREO_V1_1_ACTION=report_v3` in
-`config/campaign/paper1_v1_2.env`, then launch the panel with
-`SIM_CONFIG=config/campaign/paper1_v1_2.env ./run_stereo_campaign_rqt.sh` and
-run the configured action. The action is pinned to `paper1_v1_2_001` and
-`analysis_9cfd7c6cd10b`, checks that the campaign's latest-analysis pointer
-still selects that freeze, and writes
-`recordings/stereo_v1_1/paper1_v1_2_001/outputs/20261021-postfreeze-summary-review/stereo_v1_2_summary_report_ready_v3.xlsx`.
-It preserves the v2 source workbook and exports through a temporary file before
-replacing v3. This report-only route remains pinned to that archived input. A
-fresh `xlsx_all` campaign creates its own current V3 report under that campaign's
-`reports/` directory after analysis and audit pass.
+The checked-in sweep default is `xlsx_plan`; it does not run offline analysis.
+`STEREO_V1_1_MC_TRIALS=100` applies only when the fixed-protocol `resume`,
+`all_results` or `reprocess` action starts analysis. A shorter trial count is
+only for development verification and must not be reported as the full Monte
+Carlo result. The legacy 20-case attitude sweep remains an independent action
+and is not a substitute for the 39-slot protocol.
 
 When resuming a campaign, QC may revalidate the same preserved attempt without
 another flight only if its saved protocol errors are exactly
@@ -455,6 +526,96 @@ ignored campaign directory. The planner rejects paths in the old sweep tree
 and refuses to overwrite an existing directory. The plan command alone makes
 no flight or result claim. `campaign_status.py --output-root <new-output-root>`
 initializes the 39 status slots once; preserve its files after that.
+
+To audit saved inputs and prepare the paper's six-level IMU reanalysis,
+run the following from `apps/Simulation` with an existing output parent:
+
+```bash
+python3 campaigns/stereo_v1_1/prepare_paper_reanalysis.py \
+  --campaign-root recordings/stereo_v1_1/<campaign> \
+  --output outputs/<preparation-id>/plan.json
+```
+
+This read-only audit verifies the saved 39-run census, frozen source hashes,
+selected raw metadata, and all 30 G0 ground-truth files. It enumerates 18,000
+cases using six IMU levels, A/B/C, two attitude formulations, five paths, five
+flights, and MC identifiers 0, 5, ..., 95. The planned reference is the
+`base_link` origin in world ENU; camera rays use optical RDF. Calibration
+uses 200 distinct time-stratified pairs, while validation uses all eligible
+V0 science pairs. The older frozen `matched_200` analysis also subsampled V0;
+its results must not be relabelled as this planned population. This command
+does not select calibration pairs, align GT/RTK, generate sensors, fit a
+calibration, verify every raw bag byte, or launch Gazebo/PX4. Every case is
+`NOT_RUN`. The plan is written outside the input campaign and an existing
+output file is rejected.
+
+For an existing MC100 analysis, reuse its saved fits instead of recalibrating:
+
+```bash
+python3 campaigns/stereo_v1_1/reuse_mc100_analysis.py \
+  --plan outputs/<preparation-id>/plan.json \
+  --output outputs/<new-reuse-id>
+```
+
+The default command verifies inputs without creating outputs. Add `--execute`
+to copy and freeze the 15,000 nominal 0.02-degree G0/Y0/matched-200 fits, then
+evaluate all original V0 science pairs. The optimizer is excluded from this
+adapter. There are 2,500 archived batches, six method/variant results per
+batch, and five flights with 100 conditional sensor-error draws per group.
+The actual execution matrix is saved in `reuse_plan.json`; the six-level
+18,000-case parent plan serves only as an input-admission template. The
+archived 0.05-degree P0/P2 sensitivity remains a separate population.
+
+After `reuse_completion.json` reports `COMPLETE`, verify and summarize:
+
+```bash
+python3 scripts/summarize_mc100_reuse.py \
+  --analysis-root outputs/<new-reuse-id> --output outputs/<new-reuse-id>/report.json
+python3 scripts/plot_mc100_reuse.py \
+  --report outputs/<new-reuse-id>/report.json --analysis-root outputs/<new-reuse-id> \
+  --output-dir outputs/<new-reuse-id>/figures
+```
+
+The summary separates all MC100 results from manuscript identifiers
+0, 5, ..., 95. Both use the same saved fits and full-V0 evaluations. It checks
+case/sample checksums and does not relabel the older 200-pair V0 metrics as
+full-V0 metrics. `build_mc100_reuse_workbook.mjs` uses the Codex workspace's
+Artifact Tool runtime to create a formula-traceable XLSX. The companion
+`verify_mc100_reuse_workbook.py` checks saved worksheet values against the
+report JSON and can also verify a separately recalculated LibreOffice copy.
+World positions are ENU metres at the base_link origin; camera rays are
+optical RDF. Actual, initial and estimated headings are distinct fields.
+
+For missing fits, the separate reconstruction runner defaults to a read-only preflight:
+
+```bash
+python3 campaigns/stereo_v1_1/run_paper_reanalysis.py \
+  --plan outputs/<preparation-id>/plan.json \
+  --output outputs/<new-reanalysis-id> --stage pilot
+```
+
+`pilot` selects IMU 0.02 degrees, repetition R01 and MC000 across all five
+paths, three methods and two attitude formulations (30 fits). `main` selects
+all 18,000 planned fits. Neither command creates an output directory without
+`--execute`. In the reviewer-resolution workflow, add that flag only after
+the requested execution approval. This is an offline calculation on saved
+flights; the runner does not launch Gazebo/PX4 or generate new sensor draws.
+It reuses archived noisy RTK inputs and scales the stored IMU errors around
+the verified nominal camera attitude. It writes all calibration results and
+their freeze manifest before reconstructing the complete V0 pair sets.
+Ground-truth alignment follows reconstruction. Source snapshots, input and
+result hashes, per-pair estimates and actual/initial/fitted attitude traces
+are retained. Technical exceptions preserve partial outputs and stop the
+stage; they are not counted as scientific calibration failures. Existing
+output directories are rejected, including partial attempts.
+
+`paper_reanalysis_statistics.summarize_cases(records, expected_cases)` checks
+the complete case population before reporting finite run-RMSE distributions,
+failure counts, target attainment and individual/common/differential angle
+errors. It does not pool instantaneous errors or replace unavailable values
+with zero. The runner and reporting boundaries have fixture verification;
+this does not establish real numerical performance or equality with the
+unavailable final manuscript analysis.
 
 The separate `campaign_run.py` uses those slots and runs one Gazebo/PX4 SITL
 stack at a time. Verified commands from the repository root are:
@@ -620,6 +781,21 @@ keep its large outliers visible; raw RMSE remains in the adjacent table.
 The helper uses the local Codex spreadsheet runtime. Set
 `CODEX_PRIMARY_NODE_MODULES` to that runtime's `node_modules` directory if it
 is installed outside the default cache location.
+
+To rebuild the reviewed report-ready V3 workbook from the existing v1.2 summary
+and frozen analysis, run:
+
+```bash
+./apps/Simulation/campaigns/stereo_v1_1/build_report_ready_v3.sh \
+  --output apps/Simulation/recordings/stereo_v1_1/paper1_v1_2_001/outputs/20261021-postfreeze-summary-review/stereo_v1_2_summary_report_ready_v3.xlsx \
+  --force
+```
+
+This command rebuilds the intermediate review and V2 workbooks in a temporary
+directory, then writes only the V3 workbook to the requested path. It reads the
+existing summary and frozen-analysis files. It does not rerun SITL, calibration,
+or Monte Carlo analysis. The source dataset and frozen analysis must be present
+locally, and the Codex spreadsheet runtime must be available.
 
 ### Change log
 
@@ -972,8 +1148,9 @@ current clean HEAD and must be a descendant of that immutable anchor commit.
 Historical F1 qualification used the project-defined alternative semantic reference
 `vehicle_reference_link`: a zero translation and zero RPY offset from the
 `x500_15m` model's `base_link`, sourced only from Gazebo World ENU. This frozen
-origin contract predates the current height-midpoint reference and does not
-qualify new midpoint runs. Missing
+origin contract matches the restored reference definition, but the historical
+qualification still requires its frozen source hashes and does not certify
+new runs automatically. Missing
 Gazebo data fails closed; PX4 poses are not a fallback. Comparison output is
 meters in the fixed `baseline_center_frd` frame whose origin is the nominal
 left/right optical-center midpoint and whose axes are Forward, Right, Down.
@@ -1132,11 +1309,12 @@ machine-readable하게 기록한다. `session.xlsx`, `progress.json`, `manifest.
 `/simulation/ground_truth/vehicle_reference_link`
 (`geometry_msgs/msg/PoseStamped`, `header.frame_id=gazebo_world_enu`)로
 발행한다. 공개 semantic reference 이름은 `vehicle_reference_link`이고 정의는
-두 모델 모두 `project_defined_vehicle_reference_at_visual_height_midpoint_v1`이다.
-`x500_15m`의 translation은 `[0,0,-2.297088218875]` m,
-`x500_2m`은 `[0,0,-0.35910692405]` m이다. 두 모델 모두 parent는 `base_link`,
+두 모델 모두 `project_defined_vehicle_reference_at_base_link_origin`이다.
+`x500_15m`과 `x500_2m`의 translation은 모두 `[0,0,0]` m이다.
+두 모델 모두 parent는 `base_link`,
 translation 축은 FLU `[forward,left,up]`, rotation은 identity이며 mass-bearing
-link가 아니다. adapter는 모델별 오프셋을 기체 자세로 회전하여 world ENU에 더한다.
+link가 아니다. adapter가 발행하는 기준점은 기체 자세와 무관하게
+world ENU로 변환한 `base_link` 원점과 일치한다.
 
 현재 SceneBroadcaster의 `Pose_V` JSON에서는 root `base_link` pose가 모델
 relative로 생략될 수 있으므로, adapter는 같은 payload의 `x500_15m` model
@@ -7084,7 +7262,7 @@ X500 또는 IRIS 모델로 시각 형상을 바꾸는 것은 가능하지만, �
 2000 m 장거리 카메라 영상에서는 얇은 텍스처 면이나 큰 배율의 얇은 프로펠러 메시가 픽셀 경계에서 깜빡이는 것처럼 보일 수 있습니다.
 `x500_15m` 모델은 이 영향을 줄이기 위해 본체 위 로고 텍스처 plane을 제거하고, 네 개의 얇은 프로펠러 STL 시각 요소를 어두운 원통형 로터 디스크로 바꿨습니다.
 본체, 암, 모터 형상은 유지하므로 타겟은 여전히 X500 기반 드론 형상입니다.
-Z축 비교의 Ground Truth 기준점은 `vehicle_reference_link`입니다. `x500_15m`은 base_link FLU `[0,0,-2.297088218875]` m, `x500_2m`은 `[0,0,-0.35910692405]` m로 각각 외형 높이 중앙이며 둘 다 identity RPY입니다. 이 기준점은 질량중심이나 영상 bbox 중심이 아니며, 자세에 따라 달라지는 월드 AABB 중심을 재계산하지 않습니다. 출력 비교 frame은 nominal zero-error rig에서 한 번 구성한 `baseline_center_frd`입니다. 기본 `DRONE_SPAWN_Z_M=5.56`은 PX4/Gazebo mission spawn 설정이며 reference offset을 의미하지 않습니다.
+Z축 비교의 Ground Truth 기준점은 `vehicle_reference_link`이며 두 모델 모두 `base_link` 원점과 일치합니다. base_link FLU translation은 `[0,0,0]` m, RPY는 identity입니다. 이 정의는 영상 bbox 중심이나 외형 높이 중앙을 뜻하지 않습니다. 출력 비교 frame은 nominal zero-error rig에서 한 번 구성한 `baseline_center_frd`입니다. 기본 `DRONE_SPAWN_Z_M=5.56`은 PX4/Gazebo mission spawn 설정이며 reference offset을 의미하지 않습니다.
 
 ## QGroundControl
 

@@ -1,0 +1,48 @@
+{
+  "schema_version": "v2_execution_readiness_v1",
+  "runtime_ready": false,
+  "flight_executed_in_authoring_session": false,
+  "gaps": [
+    {
+      "id": "R-PARAM",
+      "status": "IMPLEMENTATION_REQUIRED",
+      "owner": [
+        "workbook_campaign.py",
+        "campaign_run.py",
+        "flight_controller.py"
+      ],
+      "observed": "--descent-limit-mps currently requires --development; serial formal run/resume do not propagate it",
+      "required": "frozen v2-only declared parameter -> single/serial/resume launch -> before-arm independent readback gate; keep legacy readonly behavior"
+    },
+    {
+      "id": "R-WORKBOOK",
+      "status": "PREPARATION_REQUIRED",
+      "owner": [
+        "config/campaign",
+        "workbook_campaign.py",
+        "campaign_preflight.py"
+      ],
+      "observed": "development comparison workbook only updates six environment hashes and is still v1.2 campaign metadata",
+      "required": "new campaign ID/revision and declared 2.0 setting in separate frozen workbook/schema; retain compatible runtime protocol family unless a real migration is implemented"
+    },
+    {
+      "id": "R-ANALYSIS",
+      "status": "IMPLEMENTATION_REQUIRED",
+      "owner": [
+        "analysis execution and reporting"
+      ],
+      "observed": "legacy analyzer runs extra yaw/scopes; current reuse report handles archived G0, not new G0+G1 primary",
+      "required": "explicit 18600 primary matrix, G0/G1 5-versus-3 flight counts, 200 calibration/all-V0 evaluation, unavailable-result bookkeeping and stage freeze"
+    }
+  ],
+  "next_session_proof": [
+    "focused unit/negative tests",
+    "actual source and installed asset parity",
+    "live no-flight preflight",
+    "first four formal pilot records",
+    "39-slot census",
+    "18600-slot analysis census and independent arithmetic",
+    "XLSX formulas and visual QA"
+  ],
+  "preflight_has_side_effects": "campaign_preflight starts SITL and a short capture even though it does not fly"
+}

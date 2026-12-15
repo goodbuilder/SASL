@@ -1,0 +1,15 @@
+이 패키지 v2.2에 따라 새 39개 비행의 원시자료를 수집하자. YOLO·교정·MC100은 별도 후속 단계다.
+1. 현재 프로젝트 지시와 verify-check를 적용하고 실제 상태를 조사한다. 작성 당시 campaign 진행 상태는 미검증이었다. PLANNED/테스트 PASS를 실제 수집 완료로 읽지 않는다.
+2. 01 지시서, 03 계약, 04 39회 목록, 05 readiness, 06 source manifest를 읽고 07 정적 검사와 현재 workbook plan을 확인한다. 기존 v2·원본 workbook·과거 결과를 보존한다.
+3. config/campaign/raw39_v2_2/collection_manifest_v3.xlsx의 schema sweep_manifest_v3, campaign paper1_raw39_v2_2 revision 1, CollectionContract raw_stereo_collection/1.1/raw_only/all_three/2.0을 확인한다.
+4. 39개 ID/sequence/requested seed를 유지한다. G0-P0-R01, G0-P4-R01, G0-V0-R01, G1-P4-R01 pilot을 한 개씩 검증한 뒤 나머지 35개를 수집한다.
+5. 3D 경로 속력 5 m/s와 20°를 유지한다. target PX4 MPC_Z_VEL_MAX_DN=2.0을 mode/arm 전 독립 readback으로 확인한다. all_three는 snapshot/topic 수집 범위이며 세 PX4에 동일 값을 쓰라는 뜻이 아니다. PX4_DIR를 실제 경로로 명시적으로 공급하고 current runtime prerequisites를 확인한다.
+6. raw_only는 lossless 이미지·CameraInfo·world GT·target/left/right PX4 streams를 보존한다. pre/post full parameter COMPLETE, identity·type·raw bytes, SHA·크기·시간 coverage를 dataset_manifest.json에 연결한다.
+7. ENU [E,N,U], controller NED, optical RDF, raw camera FLU, body FRD를 구별한다. ROS/Gazebo quaternion XYZW와 native PX4 VehicleAttitude.q WXYZ를 각각 보존한다. PX4 simulation_timestamp_ns는 null이며 latest_clock_timestamp_ns는 수신 context다. G1 heading을 후속 분석에 이중 주입하지 않는다.
+8. RAW_DATA_READY와 flight_status를 따로 기록한다. 실패 비행 science prefix도 raw-ready일 수 있으나 비행 실패를 성공으로 바꾸지 않는다. science 미시작은 INCOMPLETE다. YOLO·tracking·calibration·MC100을 수집 gate로 요구하지 않는다.
+9. 기술 실패만 수정 뒤 같은 ID/seed의 새 attempt로 재시도한다. 성능 선별 재시도를 하지 않는다. resume은 실제 증거를 다시 확인하고 완료 raw 슬롯을 중복 실행하지 않는다.
+10. 수집 후 별도 분석계획·detector·sensor draws·solver·MC 범위를 동결한다. 원장 docs/changes/raw39-collection-v2_2/verification.md에 정적·unit/fixture·live·수집·분석을 구분해 기록하고 미실행을 성공으로 표시하지 않는다.
+
+11. 계약 1.1의 runtime_request/evidence/admission과 runtime_assets를 동일 실행 식별자·해시로 연결한다. Gazebo 전/ controller 전/ 종료 후 차단 시점을 지키고, 증거 누락을 1.0/legacy로 우회하지 않는다.
+12. 실제 보존 SDF·모델 루트를 사용하고 URI 선택 경로를 검증한다. 수동 재처리는 01의 체크리스트를 따른다. 복구본은 보조 증거이며 자동 상태 승격·집계·resume을 하지 않는다.
+13. 실행 세션에서 ROS overlay를 재빌드·source하고 source/installed launch·world 일치를 확인한다. 소스 수정/정적 PASS를 설치본 반영 또는 runtime qualification으로 읽지 않는다.

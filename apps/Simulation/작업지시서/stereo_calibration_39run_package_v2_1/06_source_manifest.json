@@ -1,0 +1,115 @@
+{
+  "status": "STATIC_SOURCE_SNAPSHOT_NOT_RUNTIME_EVIDENCE",
+  "sources": [
+    {
+      "path_from_simulation_root": "config/campaign/raw39_v2_1/collection_manifest_v3.xlsx",
+      "sha256": "5602cd61677a327caf3acd983bfcb551249a86334d17142cd8371b496fad557f",
+      "bytes": 41731
+    },
+    {
+      "path_from_simulation_root": "scripts/build_v2_1_work_instruction.py",
+      "sha256": "b7836bcaab2f019d467ee42301056fb526a2bacbdb5252941ed45233a76c92dd",
+      "bytes": 26721
+    },
+    {
+      "path_from_simulation_root": "scripts/build_raw39_collection_workbook.mjs",
+      "sha256": "f3a904cbce22d4957d8c76ebfaf43f128311b17c1921ab0702b77ca56008a139",
+      "bytes": 10265
+    },
+    {
+      "path_from_simulation_root": "scripts/v2_1_instruction_pdf_template.py",
+      "sha256": "db2ba97618526ccbeca84a52af53af5d337d4577ebfcf371e98e1924214e9425",
+      "bytes": 3722
+    },
+    {
+      "path_from_simulation_root": "scripts/v2_1_package_validator_template.py",
+      "sha256": "cdebea27a3712d98a6847e7c3aadef2568e11d1ca24dd1f5fdb9651e95b5c410",
+      "bytes": 7629
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/workbook_campaign.py",
+      "sha256": "f45d688d25cf12dac4f2478dcb7914614cd773ccf772e0ba8555d552c1a20bf3",
+      "bytes": 95402
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/campaign_run.py",
+      "sha256": "5151bd266342b690613aeebb19ba32d822ff5fae1303714f5347fbe527cf799b",
+      "bytes": 53308
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/campaign_preflight.py",
+      "sha256": "3ba54b23b747ec23b63e7dc07569f053281cd8e2246b089357ec27d0adc79a15",
+      "bytes": 31966
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/campaign_status.py",
+      "sha256": "096981d418fae6276e0ccdbc0609cd343c91ee388d423c58cdc360a8a4d84c30",
+      "bytes": 35036
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/capture_streams.py",
+      "sha256": "c2d6bead7e126dcb99b25bc486a324ebac1cdac72837affa7be81c91d487ffed",
+      "bytes": 10626
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/state_recorder.py",
+      "sha256": "18a14ddd78028ed1984713be5286da32e4d209202b4e94318568ea000f842739",
+      "bytes": 18993
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/qc_attempt.py",
+      "sha256": "dde9daa284c8a29144af5090a89c22de863a6abd32609432dc0b3860fdeb2d6c",
+      "bytes": 42769
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/descent_limit_override.py",
+      "sha256": "7c41345af9c633b7eb2092a4620bd381775562e6b0ac50fafa7bc3c954e1b4cc",
+      "bytes": 5848
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/descent_limit_readback.py",
+      "sha256": "73d7cb44d99c8763399056453f0c6edb9090523a711df4c1d248bd1b6775751a",
+      "bytes": 9631
+    },
+    {
+      "path_from_simulation_root": "stereo_ground_sim/worlds/stereo_ground_drone.sdf",
+      "sha256": "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+      "bytes": 13117
+    },
+    {
+      "path_from_simulation_root": "install/stereo_ground_sim/share/stereo_ground_sim/worlds/stereo_ground_drone.sdf",
+      "sha256": "6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18",
+      "bytes": 13117
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/collection_qc.py",
+      "sha256": "badb5b56b7cdfa4e4f24e4d1e27749252a79ad873347b8a38d5e931076bb2b87",
+      "bytes": 34236
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/px4_parameter_snapshot.py",
+      "sha256": "f82652b28d3bf26e9013f7d7e2dfc9816f1c3dd2271d0f11a3b01e04462d661e",
+      "bytes": 18719
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/collection_contract.py",
+      "sha256": "e1e151f8961a77f712b1987c94d4a6e8a52d26708e7335b18244e85778689efc",
+      "bytes": 1872
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/raw_px4.py",
+      "sha256": "7573eeb6482773ed95f4bf544a384eab1c1a115b1a8d7b8cee6b142dac5e8888",
+      "bytes": 9145
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/bag_index.py",
+      "sha256": "46e402d3a43842c9e6bdfa1438ff0b6a1eaa7273fe792f2eff7ccd058e0130ce",
+      "bytes": 24585
+    },
+    {
+      "path_from_simulation_root": "campaigns/stereo_v1_1/flight_controller.py",
+      "sha256": "76a345f17498bbf2f7e7cbd9d5fd41aed503a3a4079c9ab80f6741dc04171d1d",
+      "bytes": 48165
+    }
+  ]
+}

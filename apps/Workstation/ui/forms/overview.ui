@@ -622,6 +622,29 @@ BLOCKED · V0 / B0 / F0</string>
         </property>
        </widget>
       </item>
+     <item row="5" column="0" rowspan="1" colspan="1">
+       <widget class="QPushButton" name="measurement_method_cards_drone_gnss_calibrated">
+        <property name="styleObjectName" stdset="0">
+         <string>overviewMethodCard_drone_gnss_calibrated</string>
+        </property>
+        <property name="text">
+         <string>Drone GNSS Calibrated
+BLOCKED · V0 / B0 / F0</string>
+        </property>
+        <property name="styleSheet">
+         <string>text-align:left; padding:6px;</string>
+        </property>
+        <property name="minimumSize">
+         <size>
+          <width>0</width>
+          <height>54</height>
+         </size>
+        </property>
+        <property name="navigationOnly" stdset="0">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>

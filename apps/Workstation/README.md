@@ -27,7 +27,9 @@ source artifacts in the linked verification entry.
 Current Measurement lifecycle, method-worker recovery, and evidence ownership are specified in
 [Measurement runtime contract](docs/MEASUREMENT_RUNTIME_CONTRACT.md). Follow
 [the operator workflow](workflow.md) for operation and [the recording schema](docs/RECORDING_SCHEMA.md)
-for saved fields. The dated Change Log describes historical changes, not current requirements.
+for saved fields. See [the multi-solver workflow](docs/MULTI_SOLVER_WORKFLOW.md) for batch controls,
+explicit observation JSON, solver variants and v5 evidence files.
+The dated Change Log describes historical changes, not current requirements.
 The [2026-10-09 RCA correction plan and verification](docs/changes/20261009-rca-reliability-remediation/change-brief.md)
 records the before/after behavior and measured effects.
 
@@ -55,6 +57,106 @@ coordinates. Clicking a value opens its geographic unit/frame detail in Inspecto
 The display uses the immutable history result and does not read newer GNSS/attitude
 or perform coordinate conversion during screen refresh.
 
+### GCS live UDP reports
+
+Use [Settings > GCS](docs/ui/01_USER_WORKFLOW.md#gcs-live-position-reports)
+for the [tol-monitor GCS receiver](https://github.com/ninano-rnd/tol-monitor/blob/master/scripts/udp_server_gcs.py).
+Install the same pyproj and verified local EGM96 grid as the KML setup below.
+One worker evaluates the selected Method from each new live stereo pair, even
+outside recording. The data source is the immutable input shared with the
+measurement evaluator. Cached redraws and replayed results do not trigger TX.
+A full 16-pair queue drops the incoming pair and increments Dropped. Stop TX
+discards pending work. No subscription, acknowledgment or automatic resend.
+
+Each IPv4 UDP datagram is one UTF-8 JSON object up to 1200 bytes. Only these
+seven [protocol fields](https://github.com/ninano-rnd/tol-monitor/blob/master/scripts/udp_protocol.py)
+are sent, in this order.
+
+| Field | Meaning |
+|---|---|
+| `detected_lat`, `detected_lon` | Target WGS84 latitude and longitude in degrees |
+| `detected_alt` | EGM96 MSL height in metres, H = h − N at the target |
+| `score` | Smaller of the two selected YOLO confidence values, 0 through 1 |
+| `target` | Matched YOLO class name |
+| `status` | `detected` for both VALID and ESTIMATED positions, including warnings |
+| `timestamp` | Integer Unix milliseconds at packet creation |
+
+For single-drone trials, each camera uses the highest-confidence detection
+after the configured class filter. With several drones these boxes can belong
+to different aircraft. There is no cross-camera aircraft identity check.
+A missed detection, blocked solution, ambiguous Solver, missing world anchor,
+missing ellipsoid height or failed geoid lookup yields no position report.
+The existing georeferencing path uses the left optical RDF point, P1 GNSS as
+left optical origin, and a rotation into NED. A usable relative range alone
+cannot supply an absolute position. Drone GNSS comparison is outside the UDP
+payload. Packet creation time differs from camera measurement time.
+
+During distance recording, successful local sends enqueue `gcs_udp_sent` in
+the existing events stream. Each entry includes the seven-field packet,
+destination, measurement and pair IDs, method, solver and app-receive midpoint
+(monotonic seconds). History errors indicate enqueue failures. The data store
+reports later write errors. The wire format has no recording metadata.
+
+Run `apps/Workstation/tools/run_isolated_tests.sh -q apps/Workstation/tests/test_gcs_tx.py`
+from the repository root. A valid pair with warnings must yield one matching
+report. Missing geoid data, invalid coordinates and stopped TX must yield none.
+For a receiver check use the upstream GCS server on loopback and compare
+its stdout JSON to the recorded packets, including timestamps.
+
+[Manual GCS tests](docs/ui/01_USER_WORKFLOW.md#manual-gcs-test-reports) use
+fixed coordinates or Drone Pixhawk GLOBAL_POSITION_INT directly (WGS84 degrees and MSL metres).
+They use the same seven fields and `detected` status as live data. Use a test
+receiver. No camera or geoid grid is needed for these modes. Run
+`apps/Workstation/tools/run_isolated_tests.sh -q apps/Workstation/tests/test_gcs_simulation.py`
+to verify fixed output, positive and negative MSL heights, missing/duplicate/stale sample
+suppression, single-shot operation and automatic stop on tab exit.
+
+### Google Earth 3D KML
+
+New Measurement workbook checkpoints also create `<prefix>_measurement.kml` and
+`<prefix>_measurement.kml.json` beside the XLSX. Open the `.kml` in Google Earth
+to inspect calculated target points and trajectories by Method, solver configuration
+and solver run. Stop and late Method outcomes refresh the companion using the
+same saved snapshot. Point information retains result status, pair time/identity,
+the original ellipsoid height and camera/horizontal FRD values.
+
+KML uses WGS84 **longitude, latitude, EGM96 height**, with `altitudeMode=absolute`.
+The exporter evaluates the EGM96 geoid at each target and computes `H=h−N`;
+it does not interpret ellipsoid height as sea-level height or change the original
+recorded geographic fields. This is absolute altitude, not height above terrain.
+The source geolocation still uses the existing P1-GNSS-as-left-optical-origin
+and mounting assumptions. A calculated position is not an independent Drone GNSS fix.
+
+Install the optional dependency and portable local geoid once, from the repository root:
+
+```bash
+.venv/bin/python -m pip install -r apps/Workstation/requirements-kml.txt
+.venv/bin/python apps/Workstation/tools/setup_kml_geoid.py
+```
+
+Setup downloads and hash-verifies the public-domain OSGeo EGM96 15-minute grid
+under `SASL_WORKSTATION_DATA_ROOT/geoids/egm96_15.gtx` (the normal data-root default
+applies when the variable is unset). `--source` copies an existing verified grid
+instead of downloading. An installed PROJ `egm96_15.gtx` is also supported as a
+machine-local fallback. The export itself never downloads a model. Use the same
+data-root environment for setup and the application; downloaded models stay out of Git.
+
+Export an existing Measurement directory or its JSONL/CSV journal:
+
+```bash
+.venv/bin/python apps/Workstation/tools/export_measurement_kml.py "recordings/MEASUREMENT_DIRECTORY"
+```
+
+`--output` chooses a `.kml` destination; `--geoid-grid` selects a verified grid
+for that command only. Geographic coordinates are read from the saved results;
+current settings and geometry solvers do not participate. Missing/invalid geographic
+coordinates are counted and omitted; unavailable records and sequence gaps split
+trajectories. No usable coordinates produces `EMPTY`, with no fabricated ground points.
+Missing geoid/dependency or an export error produces `FAILED` in `.kml.json` and
+separate KML storage/event evidence; JSONL/XLSX storage continues. A prior KML is
+preserved on failed replacement and marked stale in that status file. See the
+[KML coordinate/storage contract](docs/RECORDING_SCHEMA.md#derived-google-earth-kml).
+
 ## Purpose
 
 This package provides the operator Workstation for synchronized stereo-camera capture,
@@ -65,7 +167,16 @@ independently from the Legacy application.
 P1/P2 Roll/Pitch, and a permanently visible GNSS table: P1→P2 baseline azimuth (North=0°,
 clockwise), ∠Dr–P1–P2, and ∠Dr–P2–P1 (horizontal internal angles). Adjust yaw and physically
 level each rig repeatedly while observing these values; there is no level-target column or
-automatic alignment verdict. Azimuth remains available without Drone or ATTITUDE. Missing,
+automatic alignment verdict. The alignment target is the GNSS of the Telemetry-Radio-connected
+Pixhawk named `Drone`. Align one camera at a time: place Drone so that
+`∠Dr–P1–P2 = 90°`, aim the left camera at it on the image Center line, then move
+Drone so that `∠Dr–P2–P1 = 90°` and aim the right camera. Use the same facing side
+of the baseline for both alignments. The two horizontal aiming directions are then
+parallel under the stated GNSS/optical-center and mount assumptions.
+See the [physical alignment procedure](docs/ui/01_USER_WORKFLOW.md#baseline-yaw90-physical-alignment-procedure)
+for the angle vertices, checks and branch selection. The collapsed midpoint angle
+is reference information, not the alignment target for this sequential procedure.
+Azimuth remains available without Drone or ATTITUDE. Missing,
 stale and producer-reported frozen inputs retain their individual status.
 
 After restarting Workstation, use the mouse wheel over either Baseline Yaw90 live
@@ -384,7 +495,23 @@ camera/Pixhawk broadcast domain reproduced a persistent dual-PX4 MAVLink service
 load. The operator may nevertheless use one combined NIC or any multi-NIC split; that selectable
 layout is not a claim of sustained shared-NIC field stability.
 
-`Find network` is always read-only and inventories every current physical wired NIC, stable
+For an RPi5 MAVLink relay, use `Devices > Pixhawk > Find network` on a trusted Wi-Fi LAN.
+The discovery worker sends one GCS heartbeat per Wi-Fi subnet broadcast on UDP 14550 and
+14551 and to configured on-link peers. It listens for 2.2 seconds on temporary sockets and
+retries unanswered ports with a matching local port for another 2.2 seconds. A PX4 heartbeat from
+component 1 identifies P1 (sysid 1) or P2 (sysid 2). A relay carrying both IDs is excluded.
+Select the Wi-Fi row, check the IP and port, press the matching `Assign P1` or `Assign P2`,
+then press that board's `Connect`. Assignment saves Ethernet transport and
+the MAVLink URL. Reply-to-sender relays use `udpout:<relay IPv4>:<port>`. Fixed-port replies use
+`wifi:<relay IPv4>:<port>`, which Workstation resolves to an exclusive `udpin:0.0.0.0:<port>`
+listener with the relay as its initial peer. Use separate service ports for fixed-port relays.
+The board number comes from the heartbeat. Assignment preserves PX4 eth0 and host networking.
+Discover both before connecting because discovery skips service ports already open in
+Workstation. Active UDP rows show existing heartbeat evidence and cannot be assigned.
+If broadcast is filtered, enter the known udpout URL in Settings > PX4 / MAVLink, apply it
+and search again. Check client isolation and the relay process if no heartbeat arrives.
+
+The wired part of `Find network` inventories every current physical wired NIC, stable
 identity, current IPv4/carrier, and P1/P2 route evidence. Camera uses `Assign Camera NIC`; Pixhawk
 uses `Assign P1` and `Assign P2`. An Assign request shows the exact current/proposed roles,
 addresses/routes, and active devices that will restart. Only after operator confirmation and OS
@@ -912,19 +1039,30 @@ observability summary: Horizon shows model/RMS/sensitivity, Mountain shows pair/
 metrics, Terrain shows GeoTIFF/2D↔3D/reprojection/rank data, Drone tabs show target/observation/sync
 and 3D-spread data, and Combine shows source/axis conflict status.
 
-Alignment's `R,t · 실시간` table automatically refreshes `Attitude + GNSS` and `GNSS Yaw90`
-at the existing visible-page status cadence. No Capture, Use suggestion, calibration, or
-registration is required to view these transforms. `References` and its manual registration
-buttons were removed on 2026-09-08. The live table shows the 3×3 rotation, translation in
-OpenCV optical RDF metres, state and oldest input age. `X_right = R * X_left + t` is the
-same canonical direction used by Measurement; t is not the P1→P2 NED baseline vector.
-GNSS Yaw90 uses each Pixhawk's Roll/Pitch and the shared baseline-perpendicular yaw,
-including the existing Reverse setting. The selected GPS1/GPS2 receivers are respected.
-Finite old values remain visible as STALE; missing inputs show WAITING, and query errors
-retain the last readout as ERROR while its age advances. These live rows never register
-or apply a candidate, write parameters, warm Measurement caches, or change a run's inputs.
-Solved candidates and Combine retain their independent selection. In Baseline Yaw90 setup,
-the live table follows the installation surface so the first-viewport controls stay in place.
+Alignment's `R,t · 전체 비교` table shows every Method/Solver configuration in one place.
+The two sensor references (`Attitude + GNSS`, `GNSS Yaw90`) keep their live updates. Other
+rows show their latest admitted calculation state, frozen raw candidate pose or loaded
+profile; missing and failed calculations retain explicit rows with blank transforms.
+A new pending/failed execution does not display an older successful matrix as its result.
+Method and calculated-value filters, compact relative R/P/Y + t, full-matrix mode and
+read-only row details preserve the candidate and Combine selections. `크게 보기` expands
+the same table in a maximized nonmodal window without blocking the main controls or starting
+another query/worker. Returning restores its placement, filters and selection. The table is
+at the bottom of Alignment after the Method/Solver and candidate-review content, including Baseline Yaw90.
+
+The matrix contract remains `X_right_RDF = R_right_from_left_RDF * X_left_RDF + t_right_RDF`;
+t is [Right,Down,Forward] metres in the **right** optical frame, not the P1→P2 NED baseline.
+The compact angles describe right virtual-FRD orientation relative to left virtual FRD,
+using the inverse/basis-converted rotation rather than Euler angles of the displayed R.
+At an Euler singularity the full matrix and t remain available. Frozen poses include any
+unobserved prior components and are shown before Apply or Measurement's live DOF filling.
+Details state the per-side observed/prior DOFs, source IDs and K,D compatibility.
+
+Live age uses the oldest input's monotonic timestamp; frozen age uses pose creation UTC.
+Loaded profiles without a declared creation time have unknown age. Source-query errors
+retain the last confirmed values as ERROR while independent sources continue updating.
+These read-only queries do not solve, Apply, register candidates, connect devices or write
+measurement inputs. See [the Solver workflow](docs/MULTI_SOLVER_WORKFLOW.md) for conditions.
 
 `Clear` removes the selected annotation mode from both frozen frames. Local `Import Pair` asks only
 for the Left and Right image paths and dispatches them without a zoom dialog or synthetic

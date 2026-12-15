@@ -59,6 +59,8 @@ class MethodSelectionState:
     _measurement_frozen_comparison_inputs_declared: bool | _Unset = UNSET
     _measurement_frozen_comparison_inputs: dict[str, object] | _Unset = UNSET
     _measurement_method_config_token: tuple[str, int] | _Unset = UNSET
+    _measurement_selected_solver_id: str = ""
+    _measurement_selected_solver_config_id: str = ""
     _measurement_selected_method_id: str | _Unset = UNSET
     _measurement_selected_instance_id: str | _Unset = UNSET
     _measurement_selection_reason: str | _Unset = UNSET

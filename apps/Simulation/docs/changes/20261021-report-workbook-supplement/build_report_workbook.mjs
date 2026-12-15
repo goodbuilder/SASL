@@ -20,9 +20,14 @@ const campaignRel = "apps/Simulation/recordings/stereo_v1_1/paper1_v1_2_001";
 const campaign = path.join(repo, campaignRel);
 const analysisRel = `${campaignRel}/analysis_versions/analysis_9cfd7c6cd10b`;
 const analysis = path.join(repo, analysisRel);
-const outputRel = `${campaignRel}/outputs/20261021-postfreeze-summary-review`;
-const inputPath = path.join(repo, outputRel, "stereo_v1_2_summary_postfreeze_reviewed.xlsx");
-const outputPath = path.join(repo, outputRel, "stereo_v1_2_summary_report_ready_v2.xlsx");
+const defaultOutputDirRel = `${campaignRel}/outputs/20261021-postfreeze-summary-review`;
+const outputDir = process.env.SASL_REPORT_WORKBOOK_OUTPUT_DIR
+  ? path.resolve(process.env.SASL_REPORT_WORKBOOK_OUTPUT_DIR)
+  : path.join(repo, defaultOutputDirRel);
+const inputPath = process.env.SASL_REPORT_WORKBOOK_INPUT_PATH
+  ? path.resolve(process.env.SASL_REPORT_WORKBOOK_INPUT_PATH)
+  : path.join(repo, defaultOutputDirRel, "stereo_v1_2_summary_postfreeze_reviewed.xlsx");
+const outputPath = path.join(outputDir, "stereo_v1_2_summary_report_ready_v2.xlsx");
 const font = "Noto Sans CJK KR";
 const navy = "#253B56";
 const ink = "#172033";

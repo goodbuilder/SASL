@@ -26,6 +26,7 @@ class SavedSessionFiles:
     error: str = ""
     review_error: str = ""
     review_pending: bool = False
+    solver_results_parquet: Path | None = None
 
     @property
     def session_static_json(self) -> Path:
@@ -55,6 +56,7 @@ class SavedSessionFiles:
             self.pixhawk_timeline_parquet,
             self.gnss_base_timeline_parquet,
             self.geometry_comparison_parquet,
+            *([self.solver_results_parquet] if self.solver_results_parquet is not None else []),
             self.review_xlsx,
         ]
 

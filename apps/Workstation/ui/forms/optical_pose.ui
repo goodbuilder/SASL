@@ -10,7 +10,22 @@
    <property name="spacing"><number>6</number></property>
    <item><widget class="QWidget" name="readinessSlot"/></item>
    <item><widget class="QWidget" name="previewSlot"/></item>
-   <item><widget class="QWidget" name="liveReferenceSlot"/></item>
+   <item>
+    <widget class="QGroupBox" name="solverBatchGroup">
+     <property name="title"><string>전체 Solver</string></property>
+     <layout class="QVBoxLayout" name="solverBatchLayout">
+      <item><layout class="QHBoxLayout" name="solverBatchButtons">
+       <item><widget class="QPushButton" name="importSolverInputsButton"><property name="text"><string>입력 JSON 가져오기</string></property></widget></item>
+       <item><widget class="QPushButton" name="solveAllSolversButton"><property name="text"><string>전체 Method · 모든 Solver 계산</string></property></widget></item>
+       <item><widget class="QPushButton" name="cancelSolverBatchButton"><property name="text"><string>취소</string></property><property name="enabled"><bool>false</bool></property></widget></item>
+       <item><spacer name="solverBatchButtonStretch"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>0</width><height>0</height></size></property></spacer></item>
+      </layout></item>
+      <item><widget class="QLabel" name="solverInputStatus"><property name="text"><string>입력 JSON 없음 · 현재 수집한 관측을 사용합니다.</string></property><property name="wordWrap"><bool>false</bool></property></widget></item>
+      <item><widget class="QLabel" name="solverBatchStatus"><property name="text"><string>계산 대기 · 현재 입력을 고정해 모든 Solver의 조건을 검사합니다.</string></property><property name="wordWrap"><bool>false</bool></property></widget></item>
+      <item><widget class="QTableWidget" name="solverBatchResults"><property name="minimumHeight"><number>110</number></property><property name="maximumHeight"><number>180</number></property><property name="editTriggers"><set>QAbstractItemView::NoEditTriggers</set></property><property name="selectionBehavior"><enum>QAbstractItemView::SelectRows</enum></property><property name="selectionMode"><enum>QAbstractItemView::SingleSelection</enum></property><column><property name="text"><string>Method</string></property></column><column><property name="text"><string>Solver</string></property></column><column><property name="text"><string>상태</string></property></column><column><property name="text"><string>계산 시간 (ms)</string></property></column><column><property name="text"><string>사유</string></property></column></widget></item>
+     </layout>
+    </widget>
+   </item>
    <item>
     <widget class="QSplitter" name="method_review_splitter">
      <property name="orientation"><enum>Qt::Horizontal</enum></property>
@@ -35,6 +50,7 @@
      </widget>
     </widget>
    </item>
+   <item><widget class="QWidget" name="liveReferenceSlot"/></item>
   </layout>
  </widget>
  <resources/><connections/>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Mapping
 from PyQt5 import QtCore, QtWidgets
 from Workstation.ui.designer import load_form
 from Workstation.application.status_model import RuntimeStatus, StatusModel
@@ -28,6 +28,8 @@ class AlignmentWorkspace(QtWidgets.QWidget):
         super().__init__(parent)
         self.backend = backend
         self.status_model = status_model
+        self._initial_optical_snapshot_loaded = False
+        self._initial_optical_snapshot_error = False
         # This page is hosted by a horizontally non-scrolling QScrollArea.
         # Wide method tabs and evidence tables have a large size hint, but
         # that hint must not keep the page wider than the central viewport
@@ -60,14 +62,15 @@ class AlignmentWorkspace(QtWidgets.QWidget):
         self.operation_buttons: dict[str, QtWidgets.QPushButton] = {}
         self.optical_pose_pane = OpticalPosePane()
         operation_tabs = self.optical_pose_pane.method_tabs
-        operation_tabs.tabBar().moveTab(1, 0)  # Mountain + GNSS first in Alignment.
+        operation_tabs.tabBar().moveTab(1, 0)
+        mountain_page = operation_tabs.widget(0)
         from Workstation.ui.baseline_yaw90_pane import BaselineYaw90Pane
 
         self.baseline_yaw90_pane = BaselineYaw90Pane(self.backend, _invoke_command)
         self.baseline_yaw90_pane.inspection_requested.connect(self.inspection_requested.emit)
         self.baseline_yaw90_pane.open_measurement.connect(self.open_measurement_requested.emit)
-        self.baseline_yaw90_index = operation_tabs.insertTab(1, self.baseline_yaw90_pane, "Baseline Yaw90")
-        operation_tabs.setCurrentIndex(0)
+        self.baseline_yaw90_index = operation_tabs.insertTab(0, self.baseline_yaw90_pane, "Baseline Yaw90")
+        operation_tabs.setCurrentWidget(mountain_page)
         self._last_setup_tab = False
         self._optical_scroll_position = 0
         operation_tabs.currentChanged.connect(self._setup_tab_changed)
@@ -106,10 +109,37 @@ class AlignmentWorkspace(QtWidgets.QWidget):
         self.operation_tabs.setCurrentIndex(self.baseline_yaw90_index)
 
     def refresh(self, snapshot: dict[str, RuntimeStatus]) -> None:
+        # The catalog is independent of capture/calibration readiness. Load
+        # it when Alignment first becomes visible, rather than requiring a
+        # successful Solve/Capture command to populate the solver controls.
+        # Later command results own updates; don't rebuild selection on each
+        # live-reference status tick or copy native images for this read.
+        if not self._initial_optical_snapshot_loaded:
+            reader = getattr(self.backend, "optical_pose_snapshot", None)
+            if callable(reader):
+                try:
+                    optical = reader(include_frames=False)
+                    if not isinstance(optical, Mapping):
+                        raise TypeError("optical pose snapshot must be a mapping")
+                    self.optical_pose_pane.apply_snapshot(optical)
+                except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+                    self._initial_optical_snapshot_error = True
+                    self.optical_pose_pane.set_solver_batch_error("초기 Solver 목록 읽기 실패: " + str(exc))
+                else:
+                    self._initial_optical_snapshot_loaded = True
+                    if self._initial_optical_snapshot_error:
+                        self.optical_pose_pane.set_solver_batch_error("")
+                        self._initial_optical_snapshot_error = False
         if self.operation_tabs.currentIndex() == self.baseline_yaw90_index:
             self.baseline_yaw90_pane.refresh(snapshot)
+        self.refresh_rt_comparison()
+
+    def refresh_rt_comparison(self) -> None:
+        """Update only R,t when its expanded view is visible over another page."""
         try:
-            reader = getattr(self.backend, "alignment_live_rt_snapshot", None)
+            reader = getattr(self.backend, "alignment_rt_comparison_snapshot", None)
+            if not callable(reader):
+                reader = getattr(self.backend, "alignment_live_rt_snapshot", None)
             if callable(reader):
                 live = reader()
             else:

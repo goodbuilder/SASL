@@ -159,7 +159,8 @@ collapsed `고급 캘리브레이션`; the hidden owner UI is not a fallback.
 
 ## 17. Pixhawk / GNSS / Detection / Recording / Analysis
 
-Mountain + GNSS is the first and default Method tab in Alignment; Baseline Yaw90 is second. Its primary surface has an
+Baseline Yaw90 is the leftmost Method tab in Alignment, followed by Mountain + GNSS.
+Mountain + GNSS remains the default selection. Baseline Yaw90's primary surface has an
 existing-owner Preview control, two uncropped Live views with optional Center line, read-only
 Attitude (P1/P2, Roll, Pitch, State, Age) and GNSS (azimuth, two vertex angles, State, Age) tables,
 yaw candidates/Reverse Apply/Save, and collapsed midpoint reference. No level target is displayed.
@@ -213,27 +214,41 @@ RTCM delivery; Alignment presents physical sampling and iteration evidence. Dete
 with Cameras, writer/capture status is Data, and Manual record/video files are Advanced.
 The Alignment page places compact readiness and shared frozen native left/right annotation views
 below the page header. The previews are side by side when each can retain at least 560 px width and
-stack vertically otherwise. Below them, promoted `Mountain + GNSS`, `Baseline Yaw90`, `Horizon`, `Terrain PnP`,
+stack vertically otherwise. Below them, promoted `Baseline Yaw90`, `Mountain + GNSS`, `Horizon`, `Terrain PnP`,
 `Drone Rotation`, `Drone Multi-view`, and `Combine` tabs replace the former nested
 `R,t methods` structure. Candidate residuals/side-specific observability and immutable Apply/Revert
 remain in one common review area: right of the tabs at widths of at least 1200 px and below them on
 narrower screens. Overview shows one read-only card per catalog method (ten, in fallback order);
 each card shows the runtime state, VALID/BLOCKED/FAILED counters, and the first blocker with a
 `+N more` count, and its tooltip lists every current reason plus the method's required inputs.
-Measurement shows all frozen/live method details; Pixhawk/RTK remains the fixed representative. Alignment Apply/Revert/Reset is
+Measurement shows all frozen/live method details; the explicit Method/Solver selection identifies the representative. Pixhawk/RTK remains the primary worker lane. Alignment Apply/Revert/Reset is
 app-lifetime state and is not a second calibration owner.
 
-`R,t · 실시간` is a full-width two-row readout for `Attitude + GNSS` and `GNSS Yaw90`.
-It refreshes through the existing visible-workspace status polling without registration or
-Capture. The References tab/manual registration buttons are removed. Each fixed-height row
-shows R (3×3), t [Right,Down,Forward] metres, LIVE/WARNING/STALE/WAITING/ERROR, and oldest
-input age. The contract is `X_right = R * X_left + t`; selected P1/P2 GPS and Reverse feed
-the same canonical geometry helpers as Measurement. Old finite data remains labelled STALE,
-missing data clears the transform, and query errors retain the last confirmed transform as
-ERROR with increasing age. Updates replace cell text in-place and never rebuild candidate
-rows, move their selection, change Combine checks, or generate a candidate/Apply event.
-The live group precedes method review, except in Baseline Yaw90 setup where it follows the
-installation page to preserve the first-viewport attitude/angle tables.
+`R,t · 전체 비교` is the final surface at the bottom of Alignment, below Method/Solver and candidate review. It displays the two
+live sensor references plus every Method/configuration slot, latest frozen candidate and
+loaded stereo profile. Baseline Yaw90 retains the same comparison below the installation
+page, preserving its first-viewport camera/attitude/angle controls. Compact rows show
+Method, Solver, Source, State, relative Roll/Pitch/Yaw and right-optical t components.
+Full-matrix mode shows the 3x3 R and t. Method and calculated-value filters and expandable
+read-only details allow inspection without changing candidate/Combine selection or Apply.
+Table bounds and column widths stay stable on visible-page status polls; rows scroll
+internally and wider columns have horizontal scrolling rather than widening the workspace.
+`크게 보기` reparents the same comparison group into a maximized nonmodal QDialog; the
+main controls remain enabled. The view keeps live updates even over another workspace,
+without polling hidden Baseline setup controls. Closing restores the same table/filter/
+selection and the current Method's normal placement. MainWindow closes this view before
+its ordinary shutdown path. No additional backend, dataset, timer or worker is created.
+
+All R,t values satisfy `X_right_RDF = R_right_from_left_RDF * X_left_RDF + t_right_RDF`,
+t in right optical RDF metres. The summary R/P/Y is right virtual-FRD orientation relative
+to left virtual FRD (`C * R^T * C^T`); it is not a subtraction of absolute Euler angles.
+Euler singularity only suppresses the angle summary; full R,t remains available.
+Frozen values retain their original prior-bearing pose and do not inherit new live sensor
+fills in this view. LIVE ages use oldest-input monotonic time, frozen ages use pose-creation
+UTC and undated profiles show no invented age. Failed/pending calculations have blank
+transforms. Latest admission, not completion order, determines the configuration row.
+Query errors retain last confirmed values as ERROR independently per live/frozen owner.
+The view never starts a calculation or changes active geometry or recording state.
 The Alignment evidence keeps raw RTK NED `[N,E,D]` and the separate P1 body-FRD
 `[F,R,D]` projection in adjacent groups so the operator can use the intuitive P1
 orientation without confusing it with camera optical RDF or public measurement output.
@@ -305,3 +320,8 @@ through `ui/designer.py`. The shell and feature/component forms preserve the
 existing workspace, command and resource owners. Custom rendering remains in
 its original widget classes; dynamic models and runtime settings are not form
 data. See [QT_DESIGNER.md](QT_DESIGNER.md) for exact editing and binding rules.
+
+
+## Live Drone GNSS pane
+
+Calibration keeps its native tabs and adds 실시간 Drone GNSS 보정. Primary Start/Stop/Save, compact Drone Telemetry source/fix/age/counts, source-subscribed live camera pair and GNSS/vision NED/range-error table remain visible. Training statistics, complete pair/model/time provenance and reuse controls are disclosed details. Numeric error identifies its evaluated pair and age; it is not inferred from the currently painted image. Views coalesce only numeric updates, never own camera/YOLO workers.

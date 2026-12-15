@@ -21,6 +21,26 @@ if TYPE_CHECKING:
     from .session_start import SessionStart
 
 
+def _solver_evidence_for_save(metadata: Mapping[str, object]) -> dict[str, object] | None:
+    """Freeze once; recovered evidence wins over a later live owner snapshot."""
+    if "solver_evidence" in metadata:
+        evidence = metadata["solver_evidence"]
+    else:
+        optical = metadata.get("optical_pose")
+        snapshot = optical.get("snapshot") if isinstance(optical, Mapping) else None
+        if not isinstance(snapshot, Mapping) or "solver_evidence" not in snapshot:
+            return None
+        evidence = snapshot["solver_evidence"]
+    if not isinstance(evidence, Mapping):
+        raise TypeError("solver_evidence recovery payload must be a mapping")
+    # Optical snapshots expose an empty ledger before the first admission.
+    # Its mere presence must not opt an unchanged recording into storage v5.
+    known_streams = {"observation_sets", "solver_configs", "solver_batches", "solver_runs", "pose_solutions"}
+    if not evidence or (set(evidence).issubset(known_streams) and not any(evidence.values())):
+        return None
+    return json.loads(json.dumps(dict(evidence), ensure_ascii=False, allow_nan=False))
+
+
 class SessionSave:
     def __init__(self, *,
         rows: RecordingRowsState,
@@ -51,6 +71,30 @@ class SessionSave:
         *,
         final_clock_sync_snapshot: dict[str, object] | None = None,
     ) -> None:
+        # Admission belongs to the save owner, not the button's enabled state.
+        # A RUNNING batch still owns uncommitted results; freezing its ledger
+        # here would turn a partial snapshot into permanent retry evidence.
+        recovered_metadata = getattr(self.session, "_recovered_session_metadata", None)
+        admission_evidence = (
+            _solver_evidence_for_save(recovered_metadata)
+            if isinstance(recovered_metadata, Mapping) and "solver_evidence" in recovered_metadata else None
+        )
+        frozen_solver_snapshot = admission_evidence is not None
+        if admission_evidence is None:
+            admission_evidence = _solver_evidence_for_save({
+                "optical_pose": self.metadata._recording_optical_pose_session_data(),
+            })
+        running_batches = [
+            str(row.get("batch_id") or "unknown")
+            for row in (admission_evidence or {}).get("solver_batches", ())
+            if isinstance(row, Mapping) and str(row.get("status") or "").upper() == "RUNNING"
+        ]
+        if running_batches:
+            reason = "Solver 계산이 진행 중입니다. 완료 또는 취소 처리가 끝난 뒤 저장하세요."
+            self.boundary.recording_status_label.setText("세션 기록: 저장 대기 · " + reason)
+            self.boundary._log("[저장] 실행 중인 Solver batch로 저장을 보류합니다: " + ", ".join(running_batches))
+            self.boundary._refresh_operation_header()
+            return
         if not bool(getattr(self.boundary, "_measurement_session_hierarchy_enabled", True)):
             flush = getattr(self.boundary, "flush_workstation_data", None)
             if callable(flush):
@@ -131,9 +175,14 @@ class SessionSave:
             # after the initial recovery metadata was written.  Refresh this
             # projection for the final static JSON while preserving the
             # previous recovery copy if the owner is unavailable after a
-            # restart.
-            optical_pose = self.metadata._recording_optical_pose_session_data()
-            if optical_pose.get("state") not in {"UNAVAILABLE", "ERROR"}:
+            # restart. Once solver evidence is admitted, its full optical
+            # snapshot (frames/candidates/catalog included) is frozen with it;
+            # mixing a newer live snapshot with the old ledger is invalid.
+            optical_pose = (
+                {} if frozen_solver_snapshot
+                else self.metadata._recording_optical_pose_session_data()
+            )
+            if not frozen_solver_snapshot and optical_pose.get("state") not in {"UNAVAILABLE", "ERROR"}:
                 previous_optical_pose = metadata.get("optical_pose")
                 current_snapshot = optical_pose.get("snapshot")
                 previous_snapshot = (
@@ -169,6 +218,11 @@ class SessionSave:
         # Keep retry metadata aligned with the exact payload sent to the
         # worker.  This matters when finalization fails after a suggestion or
         # manual annotation was recorded.
+        solver_evidence = _solver_evidence_for_save(metadata)
+        if solver_evidence is not None:
+            # This recovery copy is authoritative for subsequent retries,
+            # even after restart with a fresh/empty optical pose owner.
+            metadata["solver_evidence"] = solver_evidence
         write_recovery_metadata(output_dir, metadata)
         self.session._recovered_session_metadata = json.loads(json.dumps(metadata))
         if isinstance(self.rows.distance_recording_rows, SpoolRows):
@@ -188,6 +242,7 @@ class SessionSave:
             gnss_base_rows=self.rows.gnss_base_recording_rows,
             extrinsics_comparison_rows=self.rows.extrinsics_comparison_recording_rows,
             method_evaluation_bundle_rows=method_evaluation_bundle_rows,
+            solver_evidence=solver_evidence,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)

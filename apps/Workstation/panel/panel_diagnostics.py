@@ -1825,35 +1825,26 @@ class DiagnosticsFeature(PanelFeature):
             f"[픽스호크] {self._px4_mag_camera_label(camera)} QGC calibration PARAM readback을 시작할 수 없습니다."
         )
 
-    def workstation_apply_px4_mag_priorities(self, camera: str, priorities: dict[str, int]) -> None:
+    def workstation_apply_px4_mag_priorities(self, camera: str, priorities: dict[str, int]) -> bool:
         camera = str(camera or "")
         if camera not in {"left", "right"}:
             raise ValueError(f"Unknown Pixhawk side: {camera}")
-        spins = self.px4_mag_priority_spins.get(camera, {})
-        for key, value in dict(priorities).items():
-            slot = self._px4_mag_priority_slot_for_key(camera, key)
-            normalized_key = mag_priority_slot_key(slot) if slot is not None else str(key)
-            spin = spins.get(normalized_key)
-            if spin is None and str(key) in spins:
-                normalized_key = str(key)
-                spin = spins.get(normalized_key)
-            if spin is None:
-                raise ValueError(f"Unknown PX4 MAG priority key: {key}")
-            _set_px4_priority_combo_value(spin, int(value))
-        if self._start_pixhawk_parameter_worker(
+
+        # The calling workspace owns its staged draft and passes that snapshot
+        # explicitly. The legacy panel registry is keyed by (camera, panel_key)
+        # and is not the source of truth for the visible Pixhawk workspace.
+        requested_priorities = {
+            str(key): int(value)
+            for key, value in dict(priorities).items()
+        }
+        if not requested_priorities:
+            raise ValueError("At least one PX4 MAG priority is required.")
+
+        return self._start_pixhawk_parameter_worker(
             camera,
             "mag_apply",
-            priorities={
-                (
-                    mag_priority_slot_key(slot)
-                    if (slot := self._px4_mag_priority_slot_for_key(camera, key)) is not None
-                    else str(key)
-                ): int(value)
-                for key, value in dict(priorities).items()
-            },
-        ):
-            return
-        self.apply_manual_mag_priorities_from_panel(camera)
+            priorities=requested_priorities,
+        )
 
     def workstation_save_px4_mag_params(self, camera: str) -> None:
         camera = str(camera or "")

@@ -15,6 +15,7 @@ from Workstation.workstation_core.gnss_operation import GnssOperationConfig
 from Workstation.workstation_core.measurement_methods import (
     DEFAULT_MEASUREMENT_METHOD_FALLBACK_ORDER,
     PIXHAWK_RTK_LIVE,
+    MEASUREMENT_METHOD_IDS,
     normalize_measurement_method_fallback_order,
     normalize_measurement_method_id,
 )
@@ -382,6 +383,12 @@ class AppSettings:
     # Three-mode GNSS operation contract.  Legacy flat GNSS fields above are
     # kept for compatibility with the existing GUI and local Survey-in flow.
     gnss_operation: GnssOperationConfig = field(default_factory=GnssOperationConfig)
+    gcs_udp_ip: str = "127.0.0.1"
+    gcs_udp_port: int = 5006
+    gcs_method_id: str = ""
+    gcs_auto_start: bool = True
+    gcs_solver_id: str = ""
+    gcs_solver_config_id: str = ""
 
 
 def load_settings(
@@ -397,6 +404,8 @@ def load_settings(
             save_settings(settings, settings_path)
         return settings
     payload = json.loads(read_path.read_text())
+    gcs_port = payload.get("gcs_udp_port")
+    gcs_method = payload.get("gcs_method_id")
     pixhawk_ethernet_mode = str(
         payload.get("pixhawk_ethernet_mode", DEFAULT_PIXHAWK_ETHERNET_MODE)
     )
@@ -860,6 +869,12 @@ def load_settings(
         manual_focal_override=bool(payload.get("manual_focal_override", False)),
         use_triangulation=bool(payload.get("use_triangulation", True)),
         triangulation_extrinsics_source=triangulation_extrinsics_source,
+        gcs_udp_ip=str(payload.get("gcs_udp_ip") or AppSettings.gcs_udp_ip),
+        gcs_udp_port=gcs_port if type(gcs_port) is int and 1 <= gcs_port <= 65535 else AppSettings.gcs_udp_port,
+        gcs_method_id=gcs_method if gcs_method in MEASUREMENT_METHOD_IDS else "",
+        gcs_auto_start=payload.get("gcs_auto_start", True) is True,
+        gcs_solver_id=str(payload.get("gcs_solver_id") or ""),
+        gcs_solver_config_id=str(payload.get("gcs_solver_config_id") or ""),
         measurement_preferred_method=measurement_preferred_method,
         measurement_method_fallback_order=measurement_method_fallback_order,
         measurement_baseline_yaw_reverse=bool(

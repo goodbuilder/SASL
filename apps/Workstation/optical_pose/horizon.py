@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from itertools import combinations
 from typing import Any, Mapping, Sequence, TYPE_CHECKING
 from Workstation.workstation_core.operating_intrinsics import OperatingIntrinsicsProfile
 
@@ -30,6 +31,46 @@ from .observations import validate_annotation_identity, annotation_points, sampl
 from .policy import _HORIZON_DOF
 
 
+def fit_horizon_ransac_tls(points, *, expected_gravity_camera_rdf, threshold_normalized=0.003):
+    """Deterministic normalized-image point consensus followed by TLS.
+
+    Input axes are ideal x=right/z_forward and y=down/z_forward after one
+    undistortion. Threshold is normalized image-plane perpendicular distance,
+    not pixels or angle. Output uses the existing gravity/virtual-FRD contract.
+    """
+    import numpy as np
+
+    xy = np.asarray(tuple(points), dtype=float)
+    threshold = float(threshold_normalized)
+    if xy.ndim != 2 or xy.shape[1] != 2 or len(xy) < 3 or not np.all(np.isfinite(xy)):
+        raise ValueError("Horizon RANSAC requires at least three finite normalized points")
+    if not math.isfinite(threshold) or threshold <= 0.0:
+        raise ValueError("horizon RANSAC threshold must be positive normalized distance")
+    total_pairs = len(xy) * (len(xy) - 1) // 2
+    if total_pairs <= 256:
+        pairs = tuple(combinations(range(len(xy)), 2))
+    else:
+        rng = np.random.default_rng(20260813)
+        pairs = tuple(tuple(int(v) for v in rng.choice(len(xy), 2, replace=False)) for _ in range(256))
+    homogeneous = np.column_stack((xy, np.ones(len(xy))))
+    best = None
+    for first, second in pairs:
+        line = np.cross(homogeneous[first], homogeneous[second])
+        length = float(np.linalg.norm(line[:2]))
+        if length <= 1e-12:
+            continue
+        distances = np.abs(homogeneous @ line) / length
+        indices = np.flatnonzero(distances <= threshold)
+        score = (-len(indices), float(np.sum(np.minimum(distances, threshold) ** 2)))
+        if best is None or score < best[0]:
+            best = (score, indices)
+    if best is None or len(best[1]) < 3 or len(best[1]) / len(xy) < 0.6:
+        raise ValueError("Horizon RANSAC consensus below three points or 60 percent")
+    return fit_normalized_horizon_line(
+        xy[best[1]], expected_gravity_camera_rdf=expected_gravity_camera_rdf,
+    )
+
+
 class HorizonPoseSolver:
     _HORIZON_CLICK_UNCERTAINTY_PX = 1.0
     _HORIZON_MIN_ENDPOINT_SEPARATION_FRACTION = HORIZON_MIN_ENDPOINT_SEPARATION_FRACTION
@@ -42,6 +83,8 @@ class HorizonPoseSolver:
         horizon_model: str,
         dip_rad: float | None,
         prior: CameraPoseNed,
+        solver_id: str = "legacy",
+        ransac_threshold_normalized: float = 0.003,
     ) -> tuple[float, float, float, float]:
         """Return ``(roll_deg, pitch_deg, rms_normalized, max_abs_normalized)``.
 
@@ -52,6 +95,12 @@ class HorizonPoseSolver:
         per sampled ray with a fixed prior Yaw -- Yaw and position are never
         variables of this fit.
         """
+        if solver_id not in {"legacy", "tls", "ransac_tls", "spherical_nls"}:
+            raise ValueError(f"unsupported Horizon solver_id: {solver_id}")
+        if solver_id in {"tls", "ransac_tls"} and horizon_model != "flat_local":
+            raise ValueError(f"{solver_id} requires flat_local; spherical horizon is not a straight line")
+        if solver_id == "spherical_nls" and horizon_model != "spherical_geometric":
+            raise ValueError("spherical_nls requires spherical_geometric")
         before = pose_parameters_from_camera_pose(prior)
         if horizon_model == "spherical_geometric":
             assert dip_rad is not None
@@ -65,7 +114,13 @@ class HorizonPoseSolver:
             )
             return (result.roll_deg, result.pitch_deg, result.rms_normalized, result.max_abs_normalized)
         expected_gravity = _matvec(_mat_transpose(prior.rotation_ned_from_camera_rdf), (0.0, 0.0, 1.0))
-        fit = fit_normalized_horizon_line(normalized_points, expected_gravity_camera_rdf=expected_gravity)
+        if solver_id == "ransac_tls":
+            fit = fit_horizon_ransac_tls(
+                normalized_points, expected_gravity_camera_rdf=expected_gravity,
+                threshold_normalized=ransac_threshold_normalized,
+            )
+        else:
+            fit = fit_normalized_horizon_line(normalized_points, expected_gravity_camera_rdf=expected_gravity)
         return (fit.roll_deg, fit.pitch_deg, fit.rms_normalized, fit.max_abs_normalized)
 
     def _horizon_endpoint_sensitivity_deg(
@@ -78,6 +133,8 @@ class HorizonPoseSolver:
         prior: CameraPoseNed,
         nominal_roll_deg: float,
         nominal_pitch_deg: float,
+        solver_id: str = "legacy",
+        ransac_threshold_normalized: float = 0.003,
     ) -> tuple[float, float]:
         """Deterministic one-axis-at-a-time +/-1px endpoint perturbation.
 
@@ -103,7 +160,8 @@ class HorizonPoseSolver:
                     sampled = sample_horizon_pixels(tuple(perturbed))
                     normalized = undistort_pixels(camera, sampled)
                     (roll_deg, pitch_deg, _rms, _max_abs) = self._solve_horizon_roll_pitch(
-                        normalized, horizon_model=horizon_model, dip_rad=dip_rad, prior=prior
+                        normalized, horizon_model=horizon_model, dip_rad=dip_rad, prior=prior,
+                        solver_id=solver_id, ransac_threshold_normalized=ransac_threshold_normalized,
                     )
                     max_roll_delta = max(max_roll_delta, abs(roll_deg - nominal_roll_deg))
                     max_pitch_delta = max(max_pitch_delta, abs(pitch_deg - nominal_pitch_deg))
@@ -118,7 +176,15 @@ class HorizonPoseSolver:
         annotations: Mapping[str, Mapping[str, Any]],
         artifacts: Mapping[str, NativeFrameArtifact],
     ) -> OpticalPoseCandidate:
+        solver_id = str(payload.get("solver_id") or "legacy")
+        if solver_id not in {"legacy", "tls", "ransac_tls", "spherical_nls"}:
+            raise ValueError(f"unsupported Horizon solver_id: {solver_id}")
+        ransac_threshold_normalized = float(payload.get("ransac_threshold_normalized", 0.003))
         horizon_model = str(payload.get("horizon_model") or "flat_local")
+        if solver_id in {"tls", "ransac_tls"} and horizon_model != "flat_local":
+            raise ValueError(f"{solver_id} requires flat_local; spherical horizon is not a straight line")
+        if solver_id == "spherical_nls" and horizon_model != "spherical_geometric":
+            raise ValueError("spherical_nls requires spherical_geometric")
         if horizon_model not in self._HORIZON_MODELS:
             raise ValueError(f"unsupported horizon_model: {horizon_model!r}")
         dip_rad: float | None = None
@@ -157,7 +223,8 @@ class HorizonPoseSolver:
             sampled = sample_horizon_pixels(points)
             normalized = undistort_pixels(camera, sampled)
             (roll_deg, pitch_deg, rms_normalized, max_abs_normalized) = self._solve_horizon_roll_pitch(
-                normalized, horizon_model=horizon_model, dip_rad=dip_rad, prior=prior
+                normalized, horizon_model=horizon_model, dip_rad=dip_rad, prior=prior,
+                        solver_id=solver_id, ransac_threshold_normalized=ransac_threshold_normalized,
             )
             if not (math.isfinite(roll_deg) and math.isfinite(pitch_deg)):
                 raise ValueError(f"{side}: horizon solve returned a non-finite Roll/Pitch")
@@ -170,6 +237,8 @@ class HorizonPoseSolver:
                     prior=prior,
                     nominal_roll_deg=roll_deg,
                     nominal_pitch_deg=pitch_deg,
+                    solver_id=solver_id,
+                    ransac_threshold_normalized=ransac_threshold_normalized,
                 )
             before = pose_parameters_from_camera_pose(prior)
             updated = PoseParametersNed(
@@ -192,6 +261,9 @@ class HorizonPoseSolver:
             ("operating_intrinsics_profile_sha256", profile.profile_sha256),
             ("horizon_model", horizon_model),
         ]
+        if solver_id != "legacy":
+            input_hashes.extend((("horizon_solver_id", solver_id),
+                                 ("horizon_ransac_threshold_normalized", repr(ransac_threshold_normalized))))
         if camera_height_m is not None:
             input_hashes.append(("camera_height_above_reference_surface_m", f"{camera_height_m:.6f}"))
         for side, row in solved.items():
@@ -222,6 +294,8 @@ class HorizonPoseSolver:
             "rms_normalized is a line/model fit-quality metric, not a pose uncertainty; see *_roll_sensitivity_1px_deg / *_pitch_sensitivity_1px_deg for a worst-case +/-1px manual endpoint-click sensitivity",
             "use only a physical/geometric horizon compatible with the selected model; a mountain ridge, building skyline, or tree line is not a valid horizon input (use the Mountain method for a ridge)",
         ]
+        if solver_id == "ransac_tls":
+            warnings.append("RANSAC TLS quality metrics describe the consensus points, not all supplied points")
         if horizon_model == "flat_local":
             warnings.append("flat/unrefracted horizon model; Earth curvature dip is not applied")
         else:

@@ -53,6 +53,10 @@ class ConnectionView(QtCore.QObject):
                 button.setEnabled(invoke_command is not None)
                 if invoke_command is not None:
                     button.clicked.connect(lambda _checked=False, command=command: invoke_command(command))
+        self.operation_buttons["pixhawk.discover_mavlink_candidates"].setToolTip(
+            "유선 NIC 확인 및 Wi-Fi 릴레이 검색 (약 4초). 신뢰하는 망에서 GCS heartbeat를 보냅니다. "
+            "연결 중인 UDP 포트는 재검색하지 않습니다."
+        )
         self.operation_buttons["pixhawk.toggle_mavlink"] = self.operation_buttons["pixhawk.connect_mavlink"]
         for side in ("left", "right"):
             button = getattr(controls, f"{side}_shell")
@@ -247,7 +251,10 @@ class ConnectionView(QtCore.QObject):
             local_address = str(assignment.get("local_address") or "")
             endpoint_text = inputs.endpoints[side]
             detail = str(assignment.get("detail") or "")
-            valid = True if state in {"ASSIGNED", "ROUTE OK"} else False if state not in {"LEGACY AUTO ROUTE"} else None
+            if endpoint_text.startswith(("udpout:", "wifi:")):
+                state, interface_name, local_address = "RELAY", "Auto", ""
+                detail = endpoint_text.split(":", 1)[1]
+            valid = True if state in {"ASSIGNED", "ROUTE OK", "RELAY"} else False if state not in {"LEGACY AUTO ROUTE"} else None
             values = self.network_assignment_values[side]
             source = detail or f"{label} operator assignment"
             values["state"].set_value(state, source=source, valid=valid)
@@ -295,7 +302,11 @@ class ConnectionView(QtCore.QObject):
             self.candidate_model.removeRows(0, self.candidate_model.rowCount())
             for row, role_label in zip(candidates, role_labels):
                 source = str(row.get("source") or "")
-                if source == "network":
+                if row.get("kind") in {"WIFI", "ACTIVE_UDP"}:
+                    label = "Wi-Fi" if row["kind"] == "WIFI" else "Active UDP"
+                    values = (label, row.get("interface", "--"), row.get("value", "--"),
+                              row.get("status", "--"), role_label)
+                elif source == "network":
                     values = (
                         "NETWORK",
                         row.get("interface", "--"),
@@ -440,6 +451,9 @@ class ConnectionView(QtCore.QObject):
         *,
         saved_serial_keys: Sequence[tuple[str, str]] = (),
     ) -> str:
+        if candidate.get("kind") in {"WIFI", "ACTIVE_UDP"}:
+            sysid = candidate.get("system_id")
+            return f"P{sysid} (sysid {sysid})" if sysid in (1, 2) else "--"
         if str(candidate.get("source") or "") == "network":
             return _network_role_column_text(candidate_network_role_labels(candidate, network_roles))
 
@@ -496,8 +510,12 @@ class ConnectionView(QtCore.QObject):
         endpoint_enabled = source == "network" or (source == "mavlink" and kind in {"USB", "MAVLink"})
         host_enabled = source == "pc"
         not_locked = not self._recording_locked and not self._network_role_locked
-        self.candidate_buttons["left"].setEnabled(not_locked and endpoint_enabled)
-        self.candidate_buttons["right"].setEnabled(not_locked and endpoint_enabled)
+        for side, sysid in (("left", 1), ("right", 2)):
+            compatible = kind not in {"WIFI", "ACTIVE_UDP"} or (
+                kind == "WIFI" and candidate.get("system_id") == sysid
+                and self.role_connect_buttons[side].isEnabled()
+            )
+            self.candidate_buttons[side].setEnabled(not_locked and endpoint_enabled and compatible)
         self.candidate_buttons["host"].setEnabled(not_locked and host_enabled)
 
     def _apply_candidate(self, target: str) -> None:
@@ -524,6 +542,12 @@ class ConnectionView(QtCore.QObject):
         if applied is False:
             self.candidate_feedback.setText("ERROR: endpoint was not applied")
             return
+        if candidate.get("kind") == "WIFI":
+            self.candidate_feedback.setText(
+                f"Wi-Fi {candidate['value']} saved · P{candidate['system_id']} → Connect"
+            )
+            self.refresh_requested.emit()
+            return
         self.candidate_feedback.setText(
             f"Requested {candidate.get('kind', 'endpoint')} for {target.upper()} · follow role status"
         )
@@ -543,6 +567,16 @@ class ConnectionView(QtCore.QObject):
         candidates = candidates if isinstance(candidates, (tuple, list)) else ()
         candidate = dict(candidates[row]) if 0 <= row < len(candidates) and isinstance(candidates[row], dict) else {}
         source = str(candidate.get("source") or "")
+        if candidate.get("kind") == "ACTIVE_UDP":
+            return dict(selection="Active UDP", value=candidate.get("value"),
+                        freshness="Heartbeat at discovery", source=candidate.get("interface"),
+                        contract="Active links are shown without probing or assigning.",
+                        verdict=candidate.get("status"))
+        if candidate.get("kind") == "WIFI":
+            return dict(selection="Wi-Fi MAVLink", value=candidate.get("value"),
+                        freshness="Latest Find network", source=candidate.get("interface"),
+                        contract="Assign saves the relay URL only. Connect starts telemetry.",
+                        verdict=candidate.get("status"))
         is_usb = str(candidate.get("kind") or "") == "USB"
         return {
             "selection": f"Pixhawk endpoint · {candidate.get('kind', '--')}",

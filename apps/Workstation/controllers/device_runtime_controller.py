@@ -32,6 +32,7 @@ from Workstation.device_runtime.connection_jobs import PixhawkConnectionJobs
 from Workstation.device_runtime.maintenance_jobs import MAINTENANCE_FIELDS, PixhawkMaintenanceJobs
 from Workstation.runtime_paths import WORKSTATION_DATA_ROOT
 from Workstation.workstation_core.pixhawk_firmware import atomic_write_firmware_evidence
+from Workstation.workstation_core.wifi_relay import relay_address
 from Workstation.workstation_core.network import (
     DEFAULT_HOST_ADDRESS,
     NETWORK_ROLE_CAMERA,
@@ -51,7 +52,7 @@ from Workstation.workstation_core.network import (
     rtsp_host_port,
     validate_pixhawk_network_assignment,
 )
-from Workstation.workstation_core.mavlink_liveness import MAVLINK_QUALIFICATION_S
+from Workstation.workstation_core.mavlink_liveness import MAVLINK_HEARTBEAT_FRESH_S, MAVLINK_QUALIFICATION_S
 from Workstation.workstation_core.pixhawk_attitude import (
     DualPixhawkMavlinkSubscriber,
     USB_MAVLINK_IDENTITY_MAX_AGE_S,
@@ -921,8 +922,19 @@ class DeviceRuntimeController:
             return
         self.panel.detect_pixhawk_host_ip_button.setEnabled(True)
 
+    def _open_udp_links(self):
+        subscriber = getattr(self.panel, "mavlink_pixhawk", None)
+        if subscriber is None:
+            return
+        for side in sorted(self._mavlink_open_sides()):
+            url = getattr(subscriber, "urls", {}).get(side, "")
+            if url.startswith(("udpin:", "udpout:", "udp:")):
+                port = url.rsplit(":", 1)[-1]
+                if port.isdigit():
+                    yield side, int(port), url
+
     def discover_pixhawk_network(self) -> None:
-        """Discover wired NIC/address/route choices without changing host state."""
+        """Inventory wired NICs and probe Wi-Fi relays without changing host settings."""
 
         owner = self._discovery_job_owner()
         if owner.busy("pixhawk_network"):
@@ -940,6 +952,7 @@ class DeviceRuntimeController:
             p2_peer=self.panel.right_pixhawk_eth_ip_edit.text().strip(),
             p1_endpoint=self.panel.left_mavlink_url_edit.text().strip(),
             p2_endpoint=self.panel.right_mavlink_url_edit.text().strip(),
+            busy_ports=tuple(port for _, port, _ in self._open_udp_links()),
         )
         job = owner.prepare(
             command, worker_factory=PixhawkNetworkDiscoveryWorker,
@@ -957,10 +970,17 @@ class DeviceRuntimeController:
 
     def _apply_owned_pixhawk_network_discovery(self, result: object) -> None:
         rows: list[dict[str, object]] = []
+        relay_rows = []
         for raw in result or ():
             if not isinstance(raw, dict):
                 continue
             row = dict(raw)
+            if row.get("kind") == "WIFI":
+                relay_rows.append(row)
+                continue
+            for prefix, port in (("p1", 14550), ("p2", 14551)):
+                if relay_address(str(row.get(f"{prefix}_endpoint", ""))):
+                    row[f"{prefix}_endpoint"] = f"udpin:0.0.0.0:{port}"
             carrier = str(row.get("carrier") or "UNKNOWN")
             local_cidr = str(row.get("local_cidr") or "")
             p1_state = str(row.get("p1_route_state") or "NO ROUTE")
@@ -974,8 +994,31 @@ class DeviceRuntimeController:
                 }
             )
             rows.append(row)
-        self.panel._set_pixhawk_candidate_rows(rows, source="network")
-        self.panel.workstation_pixhawk_discovery_status = f"FOUND {len(rows)} NETWORK CHOICES"
+        busy = set()
+        subscriber = getattr(self.panel, "mavlink_pixhawk", None)
+        health_reader = getattr(subscriber, "mavlink_health_snapshot", None)
+        for side, port, url in self._open_udp_links():
+            busy.add(port)
+            if side not in ("left", "right") or not callable(health_reader):
+                continue
+            health = health_reader(side)
+            if not (health.identity_verified and health.heartbeat_rx_age_s is not None
+                    and health.heartbeat_rx_age_s <= MAVLINK_HEARTBEAT_FRESH_S):
+                continue
+            # Reuse subscriber evidence. A seeded udpin peer is configuration, not source proof.
+            peer = relay_address(url)
+            value = f"{peer[0]}:{port}" if peer else url
+            relay_rows.append(dict(kind="ACTIVE_UDP", value=value, interface=side.upper(),
+                                 system_id=health.observed_system_id, status="Connected · HEARTBEAT",
+                                 candidate_id=f"active:{side}:{port}"))
+        choices = rows + relay_rows
+        self.panel._set_pixhawk_candidate_rows(choices, source="network")
+        status = f"FOUND {len(choices)} NETWORK CHOICES"
+        if not choices and not busy:
+            status += " · No Wi-Fi PX4 heartbeat. Check relay and UDP ports."
+        if busy:
+            status += " · SKIPPED ACTIVE UDP " + ", ".join(map(str, sorted(busy)))
+        self.panel.workstation_pixhawk_discovery_status = status
 
         assignments = getattr(self.panel, "pixhawk_network_assignments", {})
         statuses = getattr(self.panel, "pixhawk_network_assignment_status", {})
@@ -1027,7 +1070,7 @@ class DeviceRuntimeController:
                 f"P2={row.get('p2_route_state', 'NO ROUTE')}"
             )
         self.panel.pixhawk_connection_label.setText(
-            f"Pixhawk network: {len(rows)} NIC/address choices found"
+            f"Pixhawk network: {status}"
         )
         self.panel._refresh_operation_header()
 
@@ -1654,6 +1697,10 @@ class DeviceRuntimeController:
         if candidate is None:
             self.panel._log("[픽스호크] 선택한 NIC 후보가 최신 탐색 결과에 없습니다. Find network를 다시 실행하세요.")
             return False
+        if candidate.get("kind") == "ACTIVE_UDP":
+            return False
+        if candidate.get("kind") == "WIFI":
+            return self._assign_wifi_relay(side, candidate)
         if hasattr(self.panel, "network_role_assignments"):
             return self.request_network_role_assignment(
                 self._role_for_side(side),
@@ -1672,6 +1719,44 @@ class DeviceRuntimeController:
             self.panel.disconnect_mavlink_pixhawk(side)
             return True
         return self._commit_pixhawk_network_assignment(side, candidate)
+
+    def _assign_wifi_relay(self, side: str, candidate: dict[str, object]) -> bool:
+        panel = self.panel
+        endpoint = str(candidate.get("relay_url") or "")
+        remote = relay_address(endpoint)
+        if (not remote or candidate.get("system_id") != {"left": 1, "right": 2}[side]
+                or side in self._mavlink_open_sides()
+                or any(relay_address(url) == remote for _, _, url in self._open_udp_links())
+                or getattr(panel, "network_role_operation", None) is not None
+                or getattr(panel, "pixhawk_connection_thread", None) is not None
+                or getattr(panel, "pixhawk_disconnection_thread", None) is not None):
+            panel._log("[픽스호크] Wi-Fi 후보의 ID와 연결 상태를 확인하고 다시 검색하세요.")
+            return False
+        # Keep the relay destination separate from the wired role and PX4 eth0.
+        edit = getattr(panel, f"{side}_mavlink_url_edit")
+        key = f"{side}_pixhawk_transport"
+        old = edit.text(), getattr(panel, key), panel.settings
+        overrides = panel._workstation_setting_overrides
+        saved = dict(overrides)
+        try:
+            edit.setText(endpoint)
+            setattr(panel, key, "ethernet")
+            overrides[key] = "ethernet"
+            overrides[f"{side}_mavlink_url"] = endpoint
+            panel._sync_mavlink_subscriber_settings()
+            panel._save_current_settings()
+        except Exception as exc:
+            edit.setText(old[0])
+            setattr(panel, key, old[1])
+            panel.settings = old[2]
+            overrides.clear()
+            overrides.update(saved)
+            panel._sync_mavlink_subscriber_settings()
+            panel._log(f"[픽스호크] Wi-Fi 설정 저장 실패: {exc}")
+            return False
+        panel.pixhawk_connection_label.setText(f"Wi-Fi {endpoint} · Press Connect")
+        panel._refresh_operation_header()
+        return True
 
     def _commit_pixhawk_network_assignment(
         self, side: str, candidate: dict[str, object]
@@ -1757,6 +1842,10 @@ class DeviceRuntimeController:
             peer = str(peer_override).strip()
         if endpoint_override is not None:
             endpoint = str(endpoint_override).strip()
+        if side in ("left", "right") and relay_address(endpoint):
+            return PixhawkAssignmentValidation(True, "AUTO ROUTE", endpoint)
+        if endpoint.startswith("wifi:"):
+            return PixhawkAssignmentValidation(False, "INVALID RELAY", "Expected wifi:<IPv4>:<port>")
         validation = validate_pixhawk_network_assignment(
             interface_name=str(assignment.get("interface") or ""),
             local_address=str(assignment.get("local_address") or ""),
@@ -1822,10 +1911,12 @@ class DeviceRuntimeController:
             return str(getattr(self.panel, f"{side}_pixhawk_radio_device", "") or "").strip()
         if transport == "usb":
             return self._pixhawk_usb_endpoint(side)
-        if side == "left":
-            return self.panel.left_mavlink_url_edit.text().strip()
-        if side == "right":
-            return self.panel.right_mavlink_url_edit.text().strip()
+        if side in ("left", "right"):
+            url = getattr(self.panel, f"{side}_mavlink_url_edit").text().strip()
+            relay = relay_address(url)
+            if relay and url.startswith("wifi:"):
+                return f"udpin:0.0.0.0:{relay[1]}"
+            return url
         return str(getattr(self.panel, "drone_telemetry_url", "") or "").strip()
 
     def _pixhawk_selected_baud(self, side: str) -> int:
@@ -2071,6 +2162,13 @@ class DeviceRuntimeController:
             raise ValueError(f"Unknown Pixhawk side: {camera}")
         return (camera,)
 
+    def _mavlink_peer_host(self, side: str) -> str:
+        edit = getattr(self.panel, f"{side}_mavlink_url_edit", None)
+        relay = relay_address(edit.text().strip()) if edit is not None else None
+        if relay:
+            return relay[0]
+        return getattr(self.panel, f"{side}_pixhawk_eth_ip_edit").text().strip()
+
     def _sync_mavlink_subscriber_settings(self) -> None:
         if self.panel.mavlink_pixhawk is None:
             return
@@ -2081,12 +2179,8 @@ class DeviceRuntimeController:
             for side in ("left", "right", "drone"):
                 self.panel.mavlink_pixhawk.baudrates[side] = self._pixhawk_selected_baud(side)
         if hasattr(self.panel.mavlink_pixhawk, "peer_hosts"):
-            self.panel.mavlink_pixhawk.peer_hosts["left"] = (
-                self.panel.left_pixhawk_eth_ip_edit.text().strip()
-            )
-            self.panel.mavlink_pixhawk.peer_hosts["right"] = (
-                self.panel.right_pixhawk_eth_ip_edit.text().strip()
-            )
+            for side in ("left", "right"):
+                self.panel.mavlink_pixhawk.peer_hosts[side] = self._mavlink_peer_host(side)
             self.panel.mavlink_pixhawk.peer_hosts["drone"] = str(
                 getattr(self.panel, "drone_pixhawk_eth_ip", "") or ""
             ).strip()
@@ -2106,8 +2200,8 @@ class DeviceRuntimeController:
                 drone_baud=self._pixhawk_selected_baud("drone"),
                 custom_watches=tuple(self.panel.custom_watch_specs),
                 peer_hosts={
-                    "left": self.panel.left_pixhawk_eth_ip_edit.text().strip(),
-                    "right": self.panel.right_pixhawk_eth_ip_edit.text().strip(),
+                    "left": self._mavlink_peer_host("left"),
+                    "right": self._mavlink_peer_host("right"),
                     "drone": str(getattr(self.panel, "drone_pixhawk_eth_ip", "") or "").strip(),
                 },
                 transports={

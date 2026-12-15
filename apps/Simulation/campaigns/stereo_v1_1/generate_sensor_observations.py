@@ -146,6 +146,7 @@ def _observation(group: str, repetition: int, trial: int, truth: dict,
 
 def make_sensitivity_observation(root: Path, run_id: str, trial: int,
                                  scenario_id: str, *,
+                                 protocol_path: Path | None = None,
                                  position_sigma_xyz_m=None,
                                  imu_sigma_deg: float | None = None) -> tuple[dict, list[dict]]:
     """Create one allowlisted camera-sensor realization for a stress case.
@@ -156,7 +157,11 @@ def make_sensitivity_observation(root: Path, run_id: str, trial: int,
     root = root.resolve()
     status = _read(root / "run_status.json")
     matches = [row for row in status.get("run_slots", []) if row.get("run_id") == run_id]
-    if len(matches) != 1 or matches[0].get("status") not in ("VALID", "VALID_WITH_WARNINGS"):
+    from campaigns.stereo_v1_1.analysis_inputs import is_raw_source, raw_source_slots, explicit_raw_protocol
+    raw_source=is_raw_source(status)
+    if raw_source:
+        status,_=raw_source_slots(root)
+    if len(matches) != 1 or matches[0].get("status") not in (("RAW_DATA_READY",) if raw_source else ("VALID", "VALID_WITH_WARNINGS")):
         raise ValueError(f"sensitivity source is not a source-QC-valid run: {run_id}")
     slot = matches[0]
     if trial < 0:
@@ -165,24 +170,32 @@ def make_sensitivity_observation(root: Path, run_id: str, trial: int,
     shared_slots = [row for row in status["run_slots"]
                     if row["rig_group"] == group and int(row["repetition"]) == repetition]
     truth, sources = _source_camera_truth(root, shared_slots)
-    spec = json.loads(SPEC.read_text(encoding="utf-8-sig"))
+    spec = explicit_raw_protocol(root,protocol_path) if raw_source else json.loads(SPEC.read_text(encoding="utf-8-sig"))
     return (_observation(group, repetition, trial, truth, spec,
                          position_sigma_xyz_m=position_sigma_xyz_m,
                          imu_sigma_deg=imu_sigma_deg,
                          scenario_id=scenario_id), sources)
 
 
-def generate(root: Path, trial: int = 0, *, output_root: Path | None = None) -> list[Path]:
+def generate(root: Path, trial: int = 0, *, output_root: Path | None = None,
+             protocol_path: Path | None = None) -> list[Path]:
     root = root.resolve()
     status = _read(root / "run_status.json")
-    if status["valid_run_count"] != 39:
+    from campaigns.stereo_v1_1.analysis_inputs import is_raw_source, raw_source_slots, explicit_raw_protocol
+    raw_source=is_raw_source(status)
+    if raw_source:
+        status,_=raw_source_slots(root)
+        if output_root is None:raise ValueError("raw sensor outputs require separate output_root")
+        from campaigns.stereo_v1_1.analysis_inputs import require_separate_output
+        require_separate_output(root,output_root)
+    elif status["valid_run_count"] != 39:
         raise ValueError("generate main shared sensor observations after all 39 source QC slots")
     if trial < 0:
         raise ValueError("trial index must be nonnegative")
-    spec = json.loads(SPEC.read_text(encoding="utf-8-sig"))
+    spec = explicit_raw_protocol(root,protocol_path) if raw_source else json.loads(SPEC.read_text(encoding="utf-8-sig"))
     groups = defaultdict(list)
     for slot in status["run_slots"]:
-        if slot["status"] not in ("VALID", "VALID_WITH_WARNINGS"):
+        if slot["status"] not in (("RAW_DATA_READY",) if raw_source else ("VALID", "VALID_WITH_WARNINGS")):
             raise ValueError(f"nonvalid raw slot: {slot['run_id']}")
         groups[(slot["rig_group"], slot["repetition"])].append(slot)
     written = []
@@ -203,6 +216,8 @@ def generate(root: Path, trial: int = 0, *, output_root: Path | None = None) -> 
                 "observation_sha256": hashlib.sha256(expected_observation.encode("utf-8")).hexdigest(),
                 "estimator_input": False,
             }
+            if raw_source:
+                expected_provenance.update(source_protocol_sha256=_sha256(protocol_path),source_workbook_sha256=status.get("workbook_sha256"),source_status_sha256=_sha256(root/"run_status.json"))
             expected_provenance_text = json.dumps(
                 expected_provenance, ensure_ascii=False, indent=2, allow_nan=False
             ) + "\n"

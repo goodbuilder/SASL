@@ -169,21 +169,26 @@ class CandidateReview(QtCore.QObject):
     @staticmethod
     def _candidate_rt_sources(candidate: Mapping[str, object]) -> tuple[str, str, str]:
         method = str(candidate.get("method", candidate.get("solver", "")) or "").lower()
-        if "mountain" in method or "terrain" in method:
-            rotation = "paired Mountain u,v"
-            translation = "GNSS baseline" if "gnss" in method else "terrain/PnP"
+        if "terrain" in method:
+            rotation, translation = "NED 3D / image PnP", "PnP camera centers"
+        elif "mountain" in method:
+            rotation, translation = "paired Mountain u,v", "GNSS baseline"
+        elif "cloud" in method:
+            rotation, translation = "far-field paired rays", "live GNSS fill"
         elif "horizon" in method:
-            rotation = "horizon R/P"
-            translation = "prior pose"
+            rotation, translation = "horizon R/P", "live GNSS fill"
+        elif "drone-rtk-multiview" in method:
+            rotation, translation = "Drone 3D / image pose", "estimated camera centers"
         elif "drone" in method:
-            rotation = "Drone RTK yaw"
-            translation = "prior pose"
+            rotation, translation = "Drone RTK target directions", "live GNSS fill"
+        elif "checkerboard" in method:
+            rotation, translation = "board stereo relative R", "board stereo relative t"
+        elif method.startswith("sensor/"):
+            rotation, translation = "mounted camera pose window", "NED optical baseline window"
         elif "combined" in method:
-            rotation = "source candidates"
-            translation = "source candidates"
+            rotation, translation = "selected source candidates", "selected source candidates"
         else:
-            rotation = "candidate evidence"
-            translation = "candidate evidence"
+            rotation, translation = "candidate evidence", "candidate evidence"
         k_source = "exact K,D" if candidate.get("input_hashes") else "K,D unavailable"
         return rotation, translation, k_source
 
@@ -206,9 +211,15 @@ class CandidateReview(QtCore.QObject):
                 candidate_id = f"candidate-{row_index + 1:03d}"
             self._candidate_rows[candidate_id] = candidate
             rotation_source, translation_source, intrinsics_source = self._candidate_rt_sources(candidate)
+            method_text = str(candidate.get("method", candidate.get("solver", "--")))
+            if candidate.get("solver_id"):
+                method_text += " / " + str(candidate["solver_id"])
+                settings = candidate.get("solver_settings", {})
+                if isinstance(settings, Mapping) and settings.get("refinement"):
+                    method_text += " / " + str(settings["refinement"])
             values = (
                 candidate_id,
-                candidate.get("method", candidate.get("solver", "--")),
+                method_text,
                 rotation_source,
                 translation_source,
                 intrinsics_source,
@@ -221,6 +232,7 @@ class CandidateReview(QtCore.QObject):
                 item = QtWidgets.QTableWidgetItem(str(value))
                 item.setData(QtCore.Qt.UserRole, candidate_id)
                 item.setData(QtCore.Qt.UserRole + 1, applicable)
+                item.setToolTip(str(value) + ("\nsolver_config_id=" + str(candidate["solver_config_id"]) if candidate.get("solver_config_id") else ""))
                 self.candidate_table.setItem(row_index, column, item)
             if candidate_id == selected_id:
                 selected_row = row_index
@@ -298,6 +310,12 @@ class CandidateReview(QtCore.QObject):
         """
 
         lines: list[str] = []
+        for key in ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "batch_id"):
+            if candidate.get(key):
+                lines.append(f"{key}: {candidate[key]}")
+        if candidate.get("solver_settings"):
+            import json
+            lines.append("solver_settings: " + json.dumps(candidate["solver_settings"], ensure_ascii=False, sort_keys=True))
         reference = candidate.get("yaw90_reference")
         if isinstance(reference, Mapping):
             lines.append("기준: GNSS Yaw90 · 촬영 요청 시 고정 · P1 R/P 정렬 가정")

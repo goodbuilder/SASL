@@ -12,10 +12,13 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 
-
 CAMPAIGN_ROOT = Path(__file__).resolve().parent
+SIM_ROOT = CAMPAIGN_ROOT.parents[1]
+if str(SIM_ROOT) not in sys.path:
+    sys.path.insert(0, str(SIM_ROOT))
 SPEC = CAMPAIGN_ROOT / "protocol" / "03_experiment_spec.json"
 MANIFEST = CAMPAIGN_ROOT / "protocol" / "04_run_manifest.json"
 MODEL = CAMPAIGN_ROOT / "model_manifest.json"
@@ -304,6 +307,10 @@ def _workbook_run_manifest_errors(actual: dict, planned_source: dict) -> list[st
 
 def validate(attempt_dir: Path, run_id: str, attempt_id: str,
              planned_source: dict | None = None) -> dict:
+    if (planned_source is not None
+            and planned_source.get("collection_contract", {}).get("pipeline_mode") == "raw_only"):
+        from campaigns.stereo_v1_1.collection_qc import validate_collection
+        return validate_collection(attempt_dir, run_id, attempt_id, planned_source)
     attempt_dir = attempt_dir.resolve()
     spec = _read_json(SPEC)
     workbook_source = planned_source is not None and "parameters" in planned_source

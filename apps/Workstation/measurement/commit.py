@@ -362,6 +362,29 @@ class ResultCommitService:
             )
         return selected if selected in MEASUREMENT_METHOD_IDS else PIXHAWK_RTK_LIVE
 
+    def set_record_solver_selection(self, *, method_id: str, solver_id: str, solver_config_id: str) -> bool:
+        registry = self._measurement_registry()
+        if registry is None:
+            return False
+        current = getattr(registry, "current", None)
+        record = current() if callable(current) else registry.record_for(str(self.inputs._measurement_id.get("") or ""))
+        if record is None or getattr(record, "stopped", False):
+            return False
+        record.set_selected_solver(method_id=method_id, solver_id=solver_id,
+                                   solver_config_id=solver_config_id)
+        return True
+
+    def _selected_outcome_for(self, bundle: MethodEvaluationBundle, method_id: str):
+        """Resolve only an explicit representative or an unambiguous Method result."""
+        registry = self._measurement_registry()
+        record = None if registry is None else registry.record_for(bundle.measurement_id)
+        config = str(getattr(record, "selected_solver_config_id", "") or "")
+        solver = str(getattr(record, "selected_solver_id", "") or "")
+        matches = tuple(row for row in bundle.outcomes_for(method_id)
+                        if (not config or row.solver_config_id == config)
+                        and (not solver or row.solver_id == solver))
+        return matches[0] if len(matches) == 1 else None
+
     def _record_no_ready_measurement_pair(self, pair) -> None:
         timing = self.actions._pair_timing_decision(pair)
         timestamp_basis = timing.effective_basis
@@ -551,6 +574,10 @@ class ResultCommitService:
             "primary_outcome_sha256": outcome_sha256,
             "primary_committed_before_bundle": commit_source == "early_outcome",
             "primary_commit_source": str(commit_source),
+            **({name: getattr(normalized, name) for name in (
+                "solver_id", "solver_config_id", "solver_run_id", "observation_set_id",
+                "pose_solution_id", "batch_id",
+            )} if normalized.solver_run_id else {}),
         }
         method = f"{history_payload['method']}-{expected_method_id}"
         committer = self.inputs._commit_primary_distance_outcome.get(None)
@@ -986,7 +1013,7 @@ class ResultCommitService:
         if identity in committed:
             return
         selected_method_id = self._selected_method_id_for(bundle.measurement_id)
-        selected_outcome = bundle.outcome_for(selected_method_id)
+        selected_outcome = self._selected_outcome_for(bundle, selected_method_id)
         primary = None
         current = False
         persistence_state = "NOT_REQUESTED"
@@ -999,7 +1026,7 @@ class ResultCommitService:
             if primary != selected_outcome:
                 outcomes = tuple(
                     (
-                        primary if outcome.method_id == selected_method_id else outcome
+                        primary if outcome.execution_key == selected_outcome.execution_key else outcome
                         for outcome in bundle.outcomes
                     )
                 )
@@ -1015,8 +1042,8 @@ class ResultCommitService:
             return
         self.state._last_method_evaluation_bundle = bundle
         self._update_method_evaluation_counters(bundle)
-        primary_key = self.actions._primary_outcome_key(primary)
-        if current and (
+        primary_key = self.actions._primary_outcome_key(primary) if primary is not None else None
+        if primary is not None and current and (
             self.presentation_state._primary_displayed_key == primary_key
             or primary.pair_sequence
             >= self.presentation_state._primary_display_high_water

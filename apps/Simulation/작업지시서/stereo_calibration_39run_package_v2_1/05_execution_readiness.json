@@ -1,0 +1,17 @@
+{
+  "document_version": "2.1",
+  "status": "STATIC_PACKAGE_ONLY",
+  "implementation_verification": "SEE_CURRENT_CHANGE_LEDGER",
+  "runtime_ready": false,
+  "campaign_actual_status": "UNVERIFIED",
+  "collected_run_count": null,
+  "authoring_session_flight_execution": false,
+  "live_preflight": "NOT_RUN",
+  "live_three_px4_readback": "NOT_RUN",
+  "formal_pilot": "NOT_RUN",
+  "formal_39_collection": "NOT_RUN_BY_AUTHORING_SESSION",
+  "detection": "SEPARATE_STAGE_NOT_RUN",
+  "calibration_mc100": "SEPARATE_STAGE_NOT_RUN",
+  "runtime_prerequisite": "PX4_DIR must be explicitly resolved and supplied; no PX4 checkout was found under Simulation",
+  "note": "Current processes/historical capture state were not audited. Static/tests are not live evidence."
+}

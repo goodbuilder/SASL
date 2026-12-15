@@ -1,4 +1,5 @@
 ---
+색상그룹: "기술참고자료"
 tags:
   - technical-reference
   - literature-map

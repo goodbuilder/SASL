@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>39회 sweep — 그림으로 따라가는 교정 실험</title>
+  <meta name="description" content="실제 v1.2 실험의 39회 수집, A/B/C 교정, MC 100회, 동결과 평가, 민감도 분석을 여섯 그림과 손계산 예제로 설명합니다.">
+  <style>
+    :root{color-scheme:light;--ink:#25344b;--muted:#52637a;--blue:#2463ba;--orange:#b95814;--line:#dfe6ef;--soft:#f3f6fb}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#fff;color:var(--ink);font:17px/1.85 system-ui,"Noto Sans CJK KR","Noto Sans CJK JP",sans-serif}
+    main{max-width:1120px;margin:auto;padding:48px 28px 80px}header{max-width:840px;margin-bottom:32px}h1{font-size:clamp(30px,5vw,46px);line-height:1.3;letter-spacing:-.04em;margin:14px 0 20px}h2{font-size:clamp(23px,3vw,30px);line-height:1.45;margin:0 0 16px}h3{font-size:21px;margin:26px 0 10px}p{max-width:840px;margin:14px 0}.eyebrow{font-size:13px;letter-spacing:.08em;color:var(--blue);font-weight:650}.lead{font-size:20px;line-height:1.7}.small,figcaption{font-size:14px;color:var(--muted)}a{color:var(--blue);text-underline-offset:4px}nav{display:flex;flex-wrap:wrap;gap:9px 22px;padding:18px 0;border-block:1px solid var(--line);margin:26px 0 40px}nav a{white-space:nowrap;font-size:15px}
+    section{padding:30px 0 45px;border-bottom:1px solid var(--line);scroll-margin-top:24px}.step{font-variant-numeric:tabular-nums;color:var(--blue);margin-right:10px}figure{margin:25px 0}figure img{display:block;width:100%;height:auto;background:white}figcaption{margin-top:8px;max-width:920px}.note{padding:15px 20px;border-left:3px solid var(--blue);background:var(--soft);max-width:860px;margin:24px 0}.note p{margin:0}details{max-width:900px;border-top:1px solid var(--line);padding:14px 0;margin-top:15px}summary{cursor:pointer;font-weight:600}details p{padding-inline:4px}code{font-family:ui-monospace,monospace;font-size:.9em;overflow-wrap:anywhere}table{border-collapse:collapse;max-width:100%;font-size:16px;margin:18px 0}td,th{text-align:left;border-bottom:1px solid var(--line);padding:10px 17px 10px 0;vertical-align:top}th{font-weight:650}.formula{font-size:22px;overflow-x:auto;padding:17px 6px;max-width:900px}math{font-family:"STIX Two Math","Cambria Math",serif}ol,ul{max-width:840px;padding-left:25px}li{padding:3px 0}.source{font-size:13px;color:var(--muted);max-width:900px}.two{display:grid;grid-template-columns:1fr 1fr;gap:28px}.two>div{min-width:0}
+    .interactive{border-block:1px solid var(--line);max-width:860px;padding:20px 0;margin-top:25px}.control{display:flex;gap:12px;align-items:center;flex-wrap:wrap}label{font-weight:600}input[type=range]{width:min(100%,320px);min-height:42px;accent-color:var(--blue)}button{background:#fff;color:var(--ink);border:1px solid #afbac9;border-radius:6px;padding:9px 15px;min-height:44px;font:inherit;cursor:pointer}button:hover{background:var(--soft)}button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #8cb5f0;outline-offset:4px}.interactive svg{display:block;width:100%;max-width:664px;height:auto;margin:12px 0}output{display:block;font-size:17px;font-weight:600;padding:7px 0}.legend{font-size:14px;color:var(--muted)}footer{margin-top:30px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+    @media(max-width:600px){main{padding:25px 18px 50px}body{font-size:16px}.two{grid-template-columns:1fr;gap:5px}.formula{font-size:18px}td,th{font-size:14px;padding-right:10px}nav{gap:9px 16px}.lead{font-size:18px}figure{margin-inline:-8px}figcaption{padding-inline:8px}}
+    @media print{main{max-width:none;padding:0}nav,.interactive .control,button{display:none}section{break-inside:avoid}a{color:inherit}.interactive{break-inside:avoid}details{display:block}details>*{display:block}img{max-height:145mm;object-fit:contain}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+  </style>
+  <script src="../lesson-data.js" defer></script><script src="../lesson-math.js" defer></script><script src="../lesson.js" defer></script>
+<script src="browser-qa.js" defer></script></head>
+<body><main id="sweep-lesson">
+<header>
+  <div class="eyebrow">SASL · v1.2 · analysis_9cfd7c6cd10b</div>
+  <h1>39회 sweep,<br>그림으로 따라가는 교정 실험</h1>
+  <p class="lead">드론이 어디로 날면 두 카메라의 방향을 잘 알아낼 수 있을까? 저장된 39회 비행으로 교정법을 비교하고, 센서 오차를 바꿔 반복 계산한 과정입니다.</p>
+  <p>이 수업에서는 <strong>비행 횟수와 계산 횟수의 차이</strong>, <strong>A/B/C가 사용하는 정보</strong>, <strong>픽셀 두 점에서 위치를 얻는 계산</strong>을 따라갈 수 있습니다. 사전 지식은 삼각형·평균·제곱근 정도면 됩니다.</p>
+  <p class="small">기준: 10월 21일 정리한 최신 v1.2 캠페인. 10월 9일의 이전 39회 캠페인은 별도 자료입니다. 실제 저장값과 설명용 합성 예제를 구분해서 표시했습니다.</p>
+</header>
+<nav aria-label="수업 순서"><a href="#flights">1. 비행 구성</a><a href="#pixels">2. 픽셀과 위치</a><a href="#methods">3. A/B/C</a><a href="#mc">4. MC 100회</a><a href="#freeze">5. 동결과 평가</a><a href="#sensitivity">6. 민감도와 결과</a></nav>
+
+<section id="flights"><h2><span class="step">01</span>같은 장면을 여러 경로·카메라 배치에서 수집</h2>
+<p>드론이 서로 다른 방향으로 움직이면, 영상에서 생기는 변화가 카메라의 방향 오차 때문인지 드론의 위치 때문인지 구분하는 데 도움이 됩니다. 그래서 교정용 경로 다섯 개와 별도 평가용 경로를 준비했습니다.</p>
+<figure><a href="../figures/01-flight-design.png" target="_blank" aria-label="비행 구성 그림을 원본 크기로 열기"><img src="../figures/01-flight-design.png" alt="왼쪽은 북쪽 400에서 300m로 진행하는 P0 직선, P1·P2 활, P3·P4 S자 기준 경로. 오른쪽은 G0 30회와 G1 9회 유효 비행을 칸으로 나타낸 그림."></a><figcaption>그림을 누르면 원본 크기로 볼 수 있습니다. 왼쪽은 보관된 <strong>기준 경로</strong>이고 실제 비행 추적선과 구분합니다. 공간축은 세계 ENU의 East·North이며 높이 Up은 투영에서 생략했습니다.</figcaption></figure>
+<p><strong>G0</strong>는 좌우 카메라 heading이 0°인 배치입니다. P0~P4를 각각 5회, V0를 5회 수집해 30회입니다. <strong>G1</strong>은 카메라를 실제로 좌 +0.5°, 우 −0.5° 돌린 배치입니다. P0·P4·V0를 각각 3회 수집해 9회입니다. 카메라 광학 중심은 고정합니다.</p>
+<p>교정 31회와 최종 평가 8회를 합쳐 <strong>유효 슬롯 39개</strong>입니다. 기술적 실패를 포함한 attempt는 54개이고 실패 15개도 보존했습니다. 유효 슬롯은 위치 정확도 합격을 뜻하지 않습니다.</p>
+<details><summary>경로 숫자를 손으로 확인하기</summary><p>경로의 진행률을 <var>s</var>라고 하면 0에서 출발해 1에서 끝납니다. 전방 좌표는 N=400−100s (m), 높이는 U=N tan20° (m)입니다. P2의 동쪽 좌표는 E=6 sin²(πs) (m)입니다. 가운데 s=0.5에서 E=6m, N=350m이 됩니다. P1의 진폭은 3m입니다. S 경로는 E=A sin³(2πs)를 사용합니다.</p><p>이 값은 위치 좌표입니다. 카메라 heading은 북쪽에서 동쪽으로 도는 방향이 양수인 자세 각도이며 위치 좌표와 구분합니다.</p></details>
+<p class="source">근거: <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/workbook_campaign_plan.json">동결된 비행 계획</a> · <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/frozen_protocol/v1_2_specification.json">실험 규격</a></p></section>
+
+<section id="pixels"><h2><span class="step">02</span>왼쪽·오른쪽 영상은 같은 점을 다른 픽셀에서 봄</h2>
+<p>영상의 드론 중심점을 찾으면 “이 카메라에서 어느 방향에 드론이 있는가”를 알 수 있습니다. 카메라 위치와 방향을 알 때 두 광선을 세계 좌표로 바꾸고, 두 광선에 맞는 위치를 구합니다. 이 과정이 <strong>삼각측량</strong>입니다.</p>
+<figure><a href="../figures/02-stereo-geometry.png" target="_blank" aria-label="삼각측량 그림 원본 열기"><img src="../figures/02-stereo-geometry.png" alt="25m 간격의 카메라 L과 R에서 전방 400m의 한 점으로 향하는 광선과, 그 점의 좌우 영상 좌표 uL 882.019px, uR 397.981px. 시차 484.038px."></a><figcaption><strong>손계산용 이상적 예제.</strong> 실제 카메라 간격·내부 파라미터·상향 20° 회전 정의를 사용하고 잡음은 0으로 둡니다. 가상 점은 E=0, N=400, U=145.688m입니다. 실제 경로의 같은 N 위치보다 0.1m 높은 광축 중심 점입니다.</figcaption></figure>
+<div class="note"><p><strong>전방 거리와 광학 깊이를 구분합니다.</strong> 세계 좌표는 ENU [동쪽, 북쪽, 위]이고 카메라 광학 좌표는 RDF [오른쪽, 아래, 앞]입니다. 카메라가 위로 20° 향하므로, 전방 N=400m인 점의 광학 깊이 Z는 425.671m입니다.</p></div>
+<p>초점 길이 <var>f</var>는 8,241.646774px, 영상 중심은 (640,360)px, 카메라 간격 <var>B</var>는 25m입니다. 시차 <var>d</var>는 왼쪽과 오른쪽의 수평 픽셀 좌표 차이입니다.</p>
+<div class="formula"><math display="block"><mrow><mi>d</mi><mo>=</mo><msub><mi>u</mi><mi>L</mi></msub><mo>−</mo><msub><mi>u</mi><mi>R</mi></msub><mo>=</mo><mn>882.019208</mn><mo>−</mo><mn>397.980792</mn><mo>=</mo><mn>484.038416</mn><mtext> px</mtext></mrow></math></div>
+<div class="formula"><math display="block"><mrow><mi>Z</mi><mo>=</mo><mfrac><mrow><mi>f</mi><mi>B</mi></mrow><mi>d</mi></mfrac><mo>=</mo><mfrac><mrow><mn>8241.646774</mn><mo>×</mo><mn>25</mn></mrow><mn>484.038416</mn></mfrac><mo>≈</mo><mn>425.671</mn><mtext> m</mtext></mrow></math></div>
+<p>이제 세계 좌표로 돌리면 N=Z cos20°=400m, U=0.1+Z sin20°=145.688m, E=0m입니다. 카메라 높이 0.1m를 포함합니다.</p>
+<div class="interactive" aria-label="전방 거리와 시차를 직접 바꾸는 예제"><h3>점이 멀어지면 두 픽셀은 어떻게 바뀔까?</h3>
+<p class="small">같은 이상적 평행 카메라에서 가상 점을 광축을 따라 움직입니다. 실제 비행을 다시 실행하지 않습니다.</p>
+<div class="control"><label for="north-input">전방 N <span id="north-value">400 m</span></label><input id="north-input" type="range" min="300" max="600" step="50" value="400" aria-label="가상 점 전방 거리, m"><button id="reset-example" type="button">400m로 초기화</button></div>
+<svg id="pixel-diagram" viewBox="0 0 664 230" role="img" aria-labelledby="geometry-title geometry-description"><title id="geometry-title">전방 400m의 이상적 점을 본 좌우 픽셀</title><desc id="geometry-description">전방 거리를 바꾸면 좌우 픽셀과 시차 계산이 함께 바뀝니다.</desc><g font-family="system-ui,sans-serif" font-size="16" fill="#25344b"><text x="32" y="24">왼쪽 영상</text><text x="32" y="127">오른쪽 영상</text><path id="pixel-tracks" d="M32 58H632 M32 161H632" stroke="#dfe6ef" stroke-width="7" fill="none"/><path id="pixel-centers" d="M332 43V73 M332 146V176" stroke="#52637a" stroke-width="2"/><circle id="left-pixel" cx="445.4465" cy="58" r="9" fill="#2463ba"/><circle id="right-pixel" cx="218.5535" cy="161" r="9" fill="#d46b20"/><text id="left-value" x="32" y="96">uL = 882.019 px</text><text id="right-value" x="32" y="200">uR = 397.981 px</text><text id="image-size-label" x="332" y="223" text-anchor="middle" font-size="14">중심 640 px · 폭 1280 px</text></g></svg>
+<output id="stereo-output" aria-live="polite">시차 484.038 px → 광학 깊이 425.671 m → 복원한 전방 거리 400 m</output></div>
+<details><summary>픽셀이 나온 계산·가정·실제 코드 검증</summary><p>카메라 중심은 L=[−12.5,0,0.1]m, R=[12.5,0,0.1]m입니다. 가상 점에서 카메라 중심을 뺀 후 R<sub>WC</sub>의 역회전으로 광학 좌표를 얻으면 왼쪽 [12.5,0,425.671]m, 오른쪽 [−12.5,0,425.671]m가 됩니다. 따라서 u=640+f·right/forward, v=360+f·down/forward입니다.</p><p>위 시차 축약식은 두 카메라가 같은 방향으로 평행한 이 예제에 적용됩니다. 서로 다른 자세의 실제 G1은 회전 행렬과 광선을 사용하는 원래 삼각측량 함수로 계산합니다.</p><p>보관된 동결 코드의 <code>_project</code>와 <code>triangulate_stereo_pixels</code>를 실행해 손계산과 비교했습니다. 300~600m의 7개 슬라이더 입력도 같은 코드와 대조했습니다. 기본 400m의 세계 좌표 최대 차이는 10<sup>−7</sup>m 이내입니다. 이것은 이상적 계산 예제의 일치 검증이며 실측 정확도 검증과 구분합니다.</p></details>
+<p class="source">근거: <a href="example-evidence.json">실제 함수 입출력·손계산·동결 소스 해시</a> · <a href="README.md">재현 계산 기록</a></p></section>
+
+<section id="methods"><h2><span class="step">03</span>카메라 방향을 알아내는 방법 세 가지</h2>
+<p>앞 단계는 카메라 방향을 안다고 가정했습니다. 실제 교정은 영상과 센서 관측이 서로 잘 맞도록 <strong>카메라 방향을 조정</strong>합니다. 카메라 중심 위치는 세 방법 모두 측정 카메라 RTK 위치에 고정합니다.</p>
+<figure><a href="../figures/03-calibration-methods.png" target="_blank" aria-label="A/B/C 비교 그림 원본 열기"><img src="../figures/03-calibration-methods.png" alt="A는 동일한 드론 RTK를 사용해 두 카메라를 독립 교정한다. B는 드론 RTK의 불확실성과 양쪽 영상을 이용해 공유 드론 점과 자세를 함께 추정한다. C는 드론 RTK 없이 같은 점과 자세를 추정한다."></a><figcaption>불확실성 타원과 자세 차이는 이해를 위해 과장했습니다. <strong>C에도 카메라 RTK·IMU가 있습니다.</strong> C에서 제외되는 입력은 드론 RTK이며, 정답 위치·명령 경로도 받지 않습니다.</figcaption></figure>
+<table><thead><tr><th>방법</th><th>어떻게 계산하나</th><th>왜 필요한가</th></tr></thead><tbody><tr><th>A 독립 교정</th><td>같은 드론 RTK 관측을 각 카메라 영상에 투영해, 좌우 방향을 각각 맞춥니다. RTK 불확실성도 영상 오차 가중치에 반영합니다.</td><td>RTK를 사용한 기준 방법</td></tr><tr><th>B 공동 교정</th><td>각 영상쌍이 본 드론의 위치를 하나의 공유 변수로 두고, 두 카메라 영상과 드론 RTK를 동시에 맞춥니다.</td><td>좌우 영상의 연결 관계까지 사용</td></tr><tr><th>C 공동 교정</th><td>공유 드론 위치와 카메라 방향을 맞추되 드론 RTK 제약을 제거합니다.</td><td>드론 RTK를 생략할 때의 성능·모호함 확인</td></tr></tbody></table>
+<p>각 방법마다 <strong>RPY_IMU</strong>는 IMU의 유한한 불확실성을 참고하면서 카메라별 roll·pitch·yaw 세 각도를 추정합니다. <strong>YAW_ONLY</strong>는 같은 측정 IMU의 roll·pitch를 고정하고 yaw만 추정합니다. 주 비교는 3×2=6조합입니다.</p>
+<details><summary>실제 작은 교정 함수를 실행한 예제</summary><p>정답 카메라 방향이 0°인 24개 합성 점에서 픽셀을 정확히 투영했습니다. A/YAW_ONLY를 왼쪽 +0.3°, 오른쪽 −0.25°에서 시작해 실행했더니 양쪽 0°로 복구됐고 상태는 CONVERGED였습니다. 양수 공분산을 유지하되 이번 예제의 관측 오차 실현은 0으로 뒀습니다.</p><p>원래 동결 함수의 반복 제한 <code>max_nfev=500</code>을 그대로 사용했습니다. 실제 영상 오차를 가진 39회 캠페인은 훨씬 어려운 조건이며, 이 예제의 성공은 C의 성능이나 실제 장비를 입증하지 않습니다.</p></details>
+<p class="source">근거: <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/analysis_versions/analysis_9cfd7c6cd10b/analysis_methodology.md">당시 분석 방법</a> · <a href="example-evidence.json">24점 예제 실행값</a></p></section>
+
+<section id="mc"><h2><span class="step">04</span>MC 100회는 같은 영상으로 센서 오차를 바꾼 계산</h2>
+<p>한 번 뽑힌 센서 오차가 우연히 유리했을 수 있습니다. 그래서 저장된 영상·검출을 재사용하고, 합성 카메라 RTK·IMU와 드론 RTK 관측의 오차 실현을 바꿔 교정을 반복했습니다. 같은 trial의 비교 방법에는 정해진 공유 관측을 사용합니다.</p>
+<figure><a href="../figures/04-monte-carlo.png" target="_blank" aria-label="MC 반복과 개수 계산 그림 원본 열기"><img src="../figures/04-monte-carlo.png" alt="같은 영상이 서로 다른 합성 센서 오차의 MC 100개 trial로 분기되는 그림. G0 35000, G1 1200, GPS 초기 yaw 6200을 합쳐 42400개 교정 case."></a><figcaption>실제 원본 비행은 유효 39개입니다. 100은 오프라인 trial 수이며 새로운 비행이나 독립 영상 100세트를 의미하지 않습니다. 실제 YOLO 주 비교에는 추가 픽셀 잡음을 넣지 않았습니다.</figcaption></figure>
+<p>G0는 초기 yaw 오차 패턴 Y0~Y6의 7가지를 비교합니다. G1은 사전에 정한 명목 초기 yaw 조건을 사용합니다. 추가로 카메라 RTK 기준선 방위에서 초기 yaw를 얻는 GPS_YAW90 비교를 따로 계산했습니다.</p>
+<p>각각 <strong>전체 유효 영상쌍</strong>과 <strong>시간대별로 고른 고유 200쌍</strong>을 비교합니다. 200쌍을 채울 수 없으면 불충족으로 표시하고 프레임을 복제하지 않습니다. 당시 기본 행렬의 별도 감사에서는 명시적 불충족 case가 없었습니다. 민감도에서는 별도 확인합니다.</p>
+<details><summary>왜 교정 결과는 381,600행일까?</summary><p>교정 case는 35,000+1,200+6,200=42,400개입니다. case마다 A/B/C 세 방법과 RPY_IMU·YAW_ONLY·YAW_IDEAL 세 variant의 교정 결과가 있어 42,400×9=381,600행입니다. YAW_IDEAL은 진단용이므로 주 비교 6조합과 구분합니다. 센서만 사용하는 M0와 실제 카메라 자세를 사용하는 ORACLE도 평가 대조군으로 구분합니다.</p></details>
+<details><summary>스스로 확인: MC를 10회로 줄인 가상 계획이라면?</summary><p>다른 차원을 그대로 유지하면 기본 case는 4,240개, 교정 결과는 38,160행입니다. 원본 비행 수는 39개로 같습니다. 이는 개수 계산 연습이며 기존 결과를 다시 실행하거나 변경하지 않습니다.</p></details>
+<p class="source">근거: <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/analysis_versions/analysis_9cfd7c6cd10b/analysis_summary.json">저장된 개수·집계</a> · <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/source_evidence/post_analysis_verification_001/matched_200_main_audit.json">기본 matched-200 감사</a></p></section>
+
+<section id="freeze"><h2><span class="step">05</span>평가에서 좋은 경로를 골라내면 결과가 낙관적으로 보일 수 있음</h2>
+<p>이 위험을 줄이기 위해 G0 교정 정보와 사전에 정한 평가 기하로 위치 불확실성을 예측해 경로를 선택했습니다. 선택된 경로는 <strong>P2</strong>입니다. 선택 기준은 trial 0의 RPY_IMU 자세 공분산에서 전파한 3D 위치 불확실성의 중앙값입니다.</p>
+<figure><a href="../figures/05-freeze-and-evaluate.png" target="_blank" aria-label="동결 후 평가 그림 원본 열기"><img src="../figures/05-freeze-and-evaluate.png" alt="G0 교정, P2 경로 선택, 설정과 교정값 동결 이후에만 V0 위치 오차를 공개하는 순서. 손계산용 RMSE는 오류 길이 1,2,2m에서 루트3, 약1.732m."></a><figcaption>V0는 같은 카메라 배치와 반복 번호에 대응하는 별도 비행입니다. 고정된 교정 자세로 드론 위치를 구하고, V0에서 카메라를 다시 교정하지 않습니다.</figcaption></figure>
+<p>RMSE는 큰 오차에 더 큰 영향을 주는 지표입니다. 설명용 위치 오차 벡터가 세계 ENU에서 [1,0,0], [0,2,0], [0,0,2]m라면 각 길이는 1·2·2m입니다. 길이를 제곱해 평균하고 제곱근을 취하면 √3≈1.732m입니다. 이 세 점은 손계산용이며 캠페인 표본이 아닙니다.</p>
+<div class="note"><p>P2 선택은 이 프로토콜과 후보 경로 안에서 얻은 결과입니다. 모든 상황의 최적 경로를 입증한 것으로 확대해석하지 않습니다.</p></div>
+<p class="source">근거: <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/analysis_versions/analysis_9cfd7c6cd10b/path_selection.json">경로 선택</a> · <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/analysis_versions/analysis_9cfd7c6cd10b/analysis_freeze.json">평가 전 분석 동결</a></p></section>
+
+<section id="sensitivity"><h2><span class="step">06</span>오차 요인을 하나씩 바꿔 취약한 조건을 찾음</h2>
+<p>기준 결과만으로는 센서가 나빠지거나 시간이 어긋났을 때를 알기 어렵습니다. P0와 P2에서 다른 요인은 유지하고 RTK 오차, IMU 오차, 초기 yaw, 픽셀 오차, timestamp offset 등을 하나씩 변경했습니다. 이 방법을 <strong>OFAT</strong>이라고 합니다.</p>
+<figure><a href="../figures/06-sensitivity-and-outcomes.png" target="_blank" aria-label="민감도와 실제 결과 그림 원본 열기"><img src="../figures/06-sensitivity-and-outcomes.png" alt="한 번에 한 요인만 바꾸는 OFAT 행렬과 실제 결과의 로그 눈금 그래프. A·B의 case별 RMSE 평균은 약1.18m, C는 RPY_IMU14843.148m 및 YAW_ONLY739.185m."></a><figcaption>오른쪽 그래프는 <strong>실제 저장된 existing_yaw·all_data 결과</strong>입니다. 각 조합에 18,100개 case가 포함된 case별 RMSE의 평균이며, 여러 경로·yaw 조건을 묶은 값입니다. P2 단독 성능과 구분합니다. x축은 로그 눈금입니다.</figcaption></figure>
+<p>민감도는 25조건×10개 교정 비행×100 trial×2개 표본 범위=50,000 case입니다. 실제 YOLO 영상과 이상적 투영 픽셀에 잡음을 넣은 진단 분기는 따로 관리했습니다. 시간 오프셋 조건은 짝지을 수 있는 영상쌍이 사라질 수도 있으며, 그 경우를 보존합니다.</p>
+<p><strong>A·B는 위 집계에서 약 1.18m, C는 매우 큰 오차가 발생했습니다.</strong> 계산의 수렴과 위치 정확도를 따로 읽어야 합니다. 분석·파일 감사의 완료 역시 정확도 합격과 구분합니다. 규격에는 수치형 위치 오차 합격선이 없습니다.</p>
+<details><summary>조건을 바꿔 생각하기: 오른쪽 영상이 20ms 늦게 보고되면?</summary><p>좌우 짝짓기 허용차는 1ms입니다. 보고된 timestamp를 20ms 바꾸면 기존 짝은 허용차를 벗어납니다. 다른 프레임과 다시 짝지을 수도 있지만 영상 주기와 실제 timestamp에 따라 고유 쌍이 0개가 될 수 있습니다. 원래 짝을 그대로 두고 위치값만 이동한 것으로 해석하지 않습니다.</p></details>
+<p class="source">근거: <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/analysis_versions/analysis_9cfd7c6cd10b/sensitivity_summary.json">민감도 집계</a> · <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/analysis_versions/analysis_9cfd7c6cd10b/analysis_summary.json">실제 주 비교 수치</a> · <a href="../../../recordings/stereo_v1_1/paper1_v1_2_001/source_evidence/final_handoff_evidence_index_002/final_handoff_ko.md">완료·한계 기록</a></p></section>
+
+<section id="scope"><h2>어디까지 확인했나</h2><p>이 수업은 저장된 실험 규격·기준 경로·분석 집계를 읽고, 당시 동결된 분석기에서 작은 합성 투영·삼각측량 예제와 24점 A/YAW_ONLY 교정만 새로 실행했습니다. 대규모 시뮬레이션이나 MC 전체를 다시 실행하지 않았습니다.</p><p>합성 RTK·IMU의 가정은 실장비 센서 성능을 대신하지 않습니다. 원본 비행 반복의 통계적 독립성도 이 수업으로 입증되지 않습니다. 읽거나 정답을 펼쳐 본 사실과 독립적으로 계산을 재현한 사실은 구분합니다.</p><p class="source">편집 가능한 자료: <a href="build_lesson.py">그림 생성 코드</a> · <a href="example-evidence.json">입출력·해시</a> · <a href="README.md">계산 재현 기록</a></p></section>
+<footer>Coordinate contract checked: world ENU 위치, optical RDF 광선/픽셀, R_WC; 동결 함수의 투영·삼각측량 및 24점 A/YAW_ONLY 예제.<br>그림 1·6: 저장된 기준/집계. 그림 2: 계산 검증용 이상적 예제. 그림 3·4·5: 구조와 순서를 설명하는 개념도.</footer>
+</main></body></html>

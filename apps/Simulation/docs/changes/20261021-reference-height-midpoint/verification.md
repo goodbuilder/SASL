@@ -132,3 +132,70 @@ directories `/tmp/sasl-midpoint-15m-colcon-build` and
 with the same affected owners; qualification provenance is an additional
 affected contract. This verification file remains a new untracked source file
 until included in a future commit; no required source is outside the repository.
+
+## 2026-11-06 user-directed restoration of the base-link origin
+
+This entry supersedes the midpoint contract above for new runs. Earlier test
+observations and historical recordings remain unchanged.
+
+- Requirement: use the original `base_link` origin for both supported models.
+  `vehicle_reference_link` keeps its public name and identity orientation;
+  definition is `project_defined_vehicle_reference_at_base_link_origin`, with
+  base-link FLU translation `[0,0,0]` m.
+- Coordinate owner remains `coordinate_frames.py`; both model SDF frames agree.
+  The adapter continues composing model/link poses, preserving ENU metres,
+  XYZW orientation and simulation timestamp. Zero reference translation means
+  the published reference and mesh origin coincide for every vehicle attitude.
+  Camera optical RDF, PX4 NED/FRD and baseline-center FRD contracts are unchanged.
+- Evaluation and JSONL producers already consume the shared definition/offset;
+  no new copies of the reference logic or runtime truth dependencies are added.
+- Historical midpoint files and the qualification anchor are not rewritten.
+  Restoring the original semantics does not bypass frozen source-hash checks.
+- Baseline: PASS, 30 tests in the vehicle-reference, evaluation-pipeline and
+  campaign-state-recorder files, before editing.
+- Source identity: Git status cannot resolve the pre-existing worktree metadata
+  link. A pre-edit SHA-256 snapshot of the eight edited source/document files
+  was retained in the task's temporary workspace; no Git repair was attempted.
+- Verification scope: both model SDFs and unchanged visual geometry; known
+  level/pitch/roll input poses; reference/mesh equality; ROS serialized output;
+  recorder/evaluation metadata; rejection of incompatible midpoint provenance.
+  Source regression and installed-overlay parity are pending below.
+- KEEP: existing adapters, metadata producers, and model validation boundaries.
+  No ownership or dependency direction changed. Historical evidence is retained.
+- Architecture refresh: NOT_REQUESTED, risk LOW; affected nodes are
+  `coordinate_frames`, `gazebo_ground_truth_adapter`, `evaluation_pipeline`,
+  `rviz_publisher` and campaign `state_recorder`. Coordinate semantics changed;
+  suggested command: use `$archify` to refresh the Simulation architecture reader.
+
+Restoration verification, source slice:
+- PASS: 70 tests using the source regression command above. This includes both
+  real ROS adapter/publisher smoke cases with synthetic Gazebo Pose_V, known
+  level/90-degree pitch/roll poses, metadata, unchanged model visual geometry,
+  RViz and unavailable/late-GT paths. No physical hardware or flight was used.
+- BLOCKED (pre-existing environment): repository-wide portable-path check could
+  not enumerate Git paths because the worktree metadata target is unavailable.
+  This is not a successful repository-wide portability check. Changed-file
+  inspection and installed-overlay validation continue independently.
+
+Restoration verification, installation slice:
+- PASS: colcon rebuilt and installed `stereo_ground_sim` (one package, 0.85 s)
+  using the documented single-package command with a new disposable build/log
+  cache. Both installed SDFs and the coordinate, GT adapter, evaluation and RViz
+  Python modules match source bytes. A fresh import was verified to resolve
+  from the installed package, not the source tree.
+- PASS: installed code reports zero FLU offsets and the base-link-origin
+  definition for both models. Independent level/90-degree pitch/roll inputs
+  `(10,20,30)` ENU remain `(10,20,30)`, preserving orientation and stamp.
+- PASS: the existing portable-path scanner's `repository_violations` function
+  over the eight changed files, and an added-line whitespace check against the
+  pre-edit snapshot. Repository-wide Git enumeration remains BLOCKED as above.
+- Source/installed SDF SHA-256: x500_2m
+  `840db1a5826e292fa57c42afefd46ac32535393674ba374365383c0be37c95b9`;
+  x500_15m
+  `5ec13a6fe8a228c680194f4ec1161a04c30301f2cd4d8f39b1282adae26430b9`.
+- NOT_RUN: Gazebo/PX4 flight and GUI visual inspection; this change was verified
+  through source regression, real ROS serialization with synthetic input and
+  installed-package parity. A running Simulation must be restarted to load it.
+- Completed scope: restore the origin reference and its current documentation.
+  Other simulation-design items are explanations only until separately selected;
+  no campaign was started and no recorded data or frozen anchor was modified.

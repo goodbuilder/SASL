@@ -2,129 +2,58 @@
 <ui version="4.0">
  <class>OpticalPoseForm</class>
  <widget class="QGroupBox" name="live_rt_group">
-  <property name="componentBindings" stdset="0">
-   <string>[["live_reference", "live_rt_group", null]]</string>
-  </property>
-  <property name="title">
-   <string>R,t · 실시간</string>
-  </property>
-  <layout class="QVBoxLayout" name="QVBoxLayout_13" stretch="0,0">
-   <property name="leftMargin">
-    <number>9</number>
-   </property>
-   <property name="topMargin">
-    <number>9</number>
-   </property>
-   <property name="rightMargin">
-    <number>9</number>
-   </property>
-   <property name="bottomMargin">
-    <number>9</number>
-   </property>
-   <property name="spacing">
-    <number>6</number>
-   </property>
-   <item>
-    <widget class="QLabel" name="compactContract_20">
-     <property name="styleObjectName" stdset="0">
-      <string>compactContract</string>
-     </property>
-     <property name="text">
-      <string>자동 갱신 · R,t: X_right = R × X_left + t · OpenCV RDF (Right, Down, Forward), t 단위 m</string>
-     </property>
-     <property name="wordWrap">
-      <bool>true</bool>
-     </property>
-    </widget>
-   </item>
-   <item>
-    <widget class="QTableWidget" name="live_rt_table">
-     <property name="componentBindings" stdset="0">
-      <string>[["live_reference", "live_rt_table", null]]</string>
-     </property>
-     <property name="styleObjectName" stdset="0">
-      <string>alignmentLiveRtTable</string>
-     </property>
-     <property name="minimumSize">
-      <size>
-       <width>0</width>
-       <height>196</height>
-      </size>
-     </property>
-     <property name="maximumSize">
-      <size>
-       <width>16777215</width>
-       <height>196</height>
-      </size>
-     </property>
-     <property name="editTriggers">
-      <set>QAbstractItemView::NoEditTriggers</set>
-     </property>
-     <property name="selectionMode">
-      <enum>QAbstractItemView::ExtendedSelection</enum>
-     </property>
-     <property name="selectionBehavior">
-      <enum>QAbstractItemView::SelectRows</enum>
-     </property>
-     <property name="rowCount">
-      <number>2</number>
-     </property>
-     <property name="columnCount">
-      <number>5</number>
-     </property>
-     <property name="alternatingRowColors">
-      <bool>false</bool>
-     </property>
-     <property name="wordWrap">
-      <bool>false</bool>
-     </property>
-     <property name="textElideMode">
-      <enum>Qt::ElideNone</enum>
-     </property>
-     <column>
-      <property name="text">
-       <string>Method</string>
-      </property>
-     </column>
-     <column>
-      <property name="text">
-       <string>R · 3×3</string>
-      </property>
-     </column>
-     <column>
-      <property name="text">
-       <string>t · RDF (m)</string>
-      </property>
-     </column>
-     <column>
-      <property name="text">
-       <string>State</string>
-      </property>
-     </column>
-     <column>
-      <property name="text">
-       <string>Age (s)</string>
-      </property>
-     </column>
-     <property name="columnWidths" stdset="0">
-      <string>[165, 315, 175, 100, 85]</string>
-     </property>
-     <property name="headerResizeModes" stdset="0">
-      <string>[0, 0, 0, 0, 0]</string>
-     </property>
-     <property name="rowHeights" stdset="0">
-      <string>[72, 72]</string>
-     </property>
-     <attribute name="verticalHeaderVisible">
-      <bool>false</bool>
-     </attribute>
-     <attribute name="horizontalHeaderStretchLastSection">
-      <bool>true</bool>
-     </attribute>
-    </widget>
-   </item>
+  <property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_group", null]]</string></property>
+  <property name="title"><string>R,t · 전체 비교</string></property>
+  <layout class="QVBoxLayout" name="liveRtLayout">
+   <property name="leftMargin"><number>9</number></property><property name="topMargin"><number>9</number></property><property name="rightMargin"><number>9</number></property><property name="bottomMargin"><number>9</number></property><property name="spacing"><number>6</number></property>
+   <item><widget class="QLabel" name="compactContract_20">
+    <property name="styleObjectName" stdset="0"><string>compactContract</string></property>
+    <property name="text"><string>X_right = R × X_left + t · OpenCV optical RDF · t: 오른쪽 카메라 축 [Right, Down, Forward] m · 상대 R/P/Y: 오른쪽 virtual FRD의 왼쪽 virtual FRD 기준 자세(deg)</string></property>
+    <property name="wordWrap"><bool>true</bool></property>
+   </widget></item>
+   <item><layout class="QHBoxLayout" name="liveRtControls">
+    <item><widget class="QLabel" name="liveRtFilterLabel"><property name="text"><string>Method</string></property></widget></item>
+    <item><widget class="QComboBox" name="live_rt_method_filter"><property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_method_filter", null]]</string></property><property name="minimumSize"><size><width>160</width><height>0</height></size></property></widget></item>
+    <item><widget class="QCheckBox" name="live_rt_computed_only"><property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_computed_only", null]]</string></property><property name="text"><string>계산값 확보만</string></property></widget></item>
+    <item><widget class="QCheckBox" name="live_rt_matrix_toggle"><property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_matrix_toggle", null]]</string></property><property name="text"><string>전체 행렬</string></property></widget></item>
+    <item><widget class="QPushButton" name="live_rt_expand_button"><property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_expand_button", null]]</string></property><property name="text"><string>크게 보기</string></property><property name="toolTip"><string>같은 표를 최대화 창에서 봅니다. 필터·선택·갱신은 유지됩니다.</string></property></widget></item>
+    <item><spacer name="liveRtControlStretch"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>0</width><height>0</height></size></property></spacer></item>
+   </layout></item>
+   <item><widget class="QTableWidget" name="live_rt_table">
+    <property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_table", null]]</string></property>
+    <property name="styleObjectName" stdset="0"><string>alignmentLiveRtTable</string></property>
+    <property name="minimumSize"><size><width>0</width><height>320</height></size></property>
+    <property name="maximumSize"><size><width>16777215</width><height>320</height></size></property>
+    <property name="editTriggers"><set>QAbstractItemView::NoEditTriggers</set></property>
+    <property name="selectionMode"><enum>QAbstractItemView::SingleSelection</enum></property><property name="selectionBehavior"><enum>QAbstractItemView::SelectRows</enum></property>
+    <property name="rowCount"><number>2</number></property><property name="columnCount"><number>13</number></property>
+    <property name="alternatingRowColors"><bool>false</bool></property><property name="wordWrap"><bool>false</bool></property><property name="textElideMode"><enum>Qt::ElideNone</enum></property>
+    <column><property name="text"><string>Method</string></property></column>
+    <column><property name="text"><string>R · 3×3</string></property></column>
+    <column><property name="text"><string>t · RDF (m)</string></property></column>
+    <column><property name="text"><string>State</string></property></column>
+    <column><property name="text"><string>Age (s)</string></property></column>
+    <column><property name="text"><string>Solver</string></property></column>
+    <column><property name="text"><string>Source</string></property></column>
+    <column><property name="text"><string>Roll (°)</string></property></column>
+    <column><property name="text"><string>Pitch (°)</string></property></column>
+    <column><property name="text"><string>Yaw (°)</string></property></column>
+    <column><property name="text"><string>t Right (m)</string></property></column>
+    <column><property name="text"><string>t Down (m)</string></property></column>
+    <column><property name="text"><string>t Forward (m)</string></property></column>
+    <property name="columnWidths" stdset="0"><string>[150, 315, 180, 125, 70, 180, 80, 85, 85, 85, 100, 100, 100]</string></property>
+    <property name="headerResizeModes" stdset="0"><string>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]</string></property>
+    <attribute name="verticalHeaderVisible"><bool>false</bool></attribute><attribute name="horizontalHeaderStretchLastSection"><bool>false</bool></attribute>
+   </widget></item>
+   <item><widget class="QToolButton" name="live_rt_details_toggle">
+    <property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_details_toggle", null]]</string></property>
+    <property name="text"><string>선택 행 상세 · R,t / 설정 / 근거</string></property><property name="checkable"><bool>true</bool></property><property name="arrowType"><enum>Qt::RightArrow</enum></property><property name="toolButtonStyle"><enum>Qt::ToolButtonTextBesideIcon</enum></property>
+   </widget></item>
+   <item><widget class="QPlainTextEdit" name="live_rt_details">
+    <property name="componentBindings" stdset="0"><string>[["live_reference", "live_rt_details", null]]</string></property>
+    <property name="readOnly"><bool>true</bool></property><property name="minimumSize"><size><width>0</width><height>120</height></size></property><property name="maximumSize"><size><width>16777215</width><height>180</height></size></property>
+   </widget></item>
   </layout>
  </widget>
- <resources />
- <connections />
+ <resources/><connections/>
 </ui>

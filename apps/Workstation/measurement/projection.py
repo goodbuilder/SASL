@@ -59,11 +59,8 @@ class ResultProjectionService:
 
     @staticmethod
     def _primary_outcome_key(outcome: MethodEvaluationOutcome) -> tuple[str, str, int]:
-        return (
-            str(outcome.measurement_id),
-            str(outcome.pair_id),
-            int(outcome.request_generation),
-        )
+        base = (str(outcome.measurement_id), str(outcome.pair_id), int(outcome.request_generation))
+        return (*base, *outcome.execution_key) if outcome.solver_run_id else base
 
     @staticmethod
     def _failed_primary_outcome(
@@ -130,6 +127,10 @@ class ResultProjectionService:
             "request_generation": outcome.request_generation,
             "method_id": outcome.method_id,
             "method_instance_id": outcome.method_instance_id,
+            **({name: getattr(outcome, name) for name in (
+                "solver_id", "solver_config_id", "solver_run_id", "observation_set_id",
+                "pose_solution_id", "batch_id",
+            )} if outcome.solver_run_id else {}),
             "status": outcome.status,
             "reasons": "; ".join((str(item) for item in outcome.reasons)),
             "warning_count": len(outcome.warnings),
@@ -172,7 +173,18 @@ class ResultProjectionService:
 
         fields: dict[str, Any] = {}
         ranges: dict[str, float | None] = {}
-        for outcome in bundle.outcomes:
+        # Older controller adapters expose outcomes/to_record only. Group the
+        # immutable rows directly rather than requiring the new bundle helpers.
+        grouped = {}
+        for row in bundle.outcomes:
+            grouped.setdefault(row.method_id, []).append(row)
+        primary = getattr(bundle, "primary", None)
+        representative_outcomes = tuple(
+            rows[0] if len(rows) == 1 else primary
+            for method, rows in grouped.items()
+            if len(rows) == 1 or method == PIXHAWK_RTK_LIVE and primary is not None
+        )
+        for outcome in representative_outcomes:
             prefix = f"m_{self._method_row_prefix(outcome.method_id)}"
             derived = derive_method_result(outcome.to_record())
             range_value = derived.get("range_m")
@@ -182,6 +194,9 @@ class ResultProjectionService:
             fields.update(
                 {
                     f"{prefix}_status": outcome.status,
+                    **({f"{prefix}_solver_run_id": outcome.solver_run_id,
+                        f"{prefix}_solver_config_id": outcome.solver_config_id}
+                       if outcome.solver_run_id else {}),
                     f"{prefix}_reason": "; ".join(
                         (str(item) for item in outcome.reasons)
                     ),
@@ -212,10 +227,9 @@ class ResultProjectionService:
             if not rtk_range or yaw90_range is None
             else self._row_scalar(yaw90_range / rtk_range)
         )
-        fields["m_method_ids"] = ",".join(
-            (outcome.method_id for outcome in bundle.outcomes)
-        )
-        yaw_outcome = bundle.outcome_for(PIXHAWK_RP_GPS_BASELINE_YAW)
+        fields["m_method_ids"] = ",".join(grouped)
+        yaw_rows = grouped.get(PIXHAWK_RP_GPS_BASELINE_YAW, ())
+        yaw_outcome = yaw_rows[0] if len(yaw_rows) == 1 else None
         payload = yaw_outcome.attempt_payload if yaw_outcome is not None else None
         if isinstance(payload, Mapping):
             for key, value in payload.items():
@@ -231,7 +245,8 @@ class ResultProjectionService:
         *,
         primary_method_id: str = PIXHAWK_RTK_LIVE,
     ) -> MethodEvaluationBundle:
-        primary = bundle.outcome_for(primary_method_id)
+        matches = bundle.outcomes_for(primary_method_id)
+        primary = bundle.primary if primary_method_id == PIXHAWK_RTK_LIVE else (matches[0] if len(matches) == 1 else None)
         if primary is None:
             return bundle
         failed = replace(
@@ -245,7 +260,7 @@ class ResultProjectionService:
             bundle,
             outcomes=tuple(
                 (
-                    failed if outcome.method_id == primary_method_id else outcome
+                    failed if outcome.execution_key == primary.execution_key else outcome
                     for outcome in bundle.outcomes
                 )
             ),

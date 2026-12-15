@@ -385,6 +385,19 @@ MEASUREMENT_STORAGE_SCHEMA = "workstation-measurement-storage-v4"
 
 MEASUREMENT_STORAGE_SCHEMA_VERSION = 4
 
+# Opt-in extension: legacy saves keep their v4 manifests and canonical bytes.
+SOLVER_MEASUREMENT_STORAGE_SCHEMA = "workstation-measurement-storage-v5"
+SOLVER_MEASUREMENT_STORAGE_SCHEMA_VERSION = 5
+
+# key -> (logical role, package-relative path, row primary identity)
+SOLVER_EVIDENCE_STREAMS = {
+    "observation_sets": ("context/observation_sets", "data/context/observation_sets.jsonl", "observation_set_id"),
+    "solver_configs": ("context/solver_configs", "data/context/solver_configs.jsonl", "solver_config_id"),
+    "solver_batches": ("context/solver_batches", "data/context/solver_batches.jsonl", "batch_id"),
+    "solver_runs": ("raw/solver_runs", "data/raw/solver_runs.jsonl", "solver_run_id"),
+    "pose_solutions": ("raw/pose_solutions", "data/raw/pose_solutions.jsonl", "pose_solution_id"),
+}
+
 
 AUTHORITATIVE_JSONL_STREAMS = {
     "raw_stereo_measurements": (
@@ -420,6 +433,9 @@ for _method_result_id in MEASUREMENT_METHOD_IDS:
         f"raw/method_results/{_method_result_id}",
         f"data/raw/method_results/{_method_result_id}.jsonl",
     )
+
+for _solver_evidence_key, (_solver_role, _solver_path, _solver_identity) in SOLVER_EVIDENCE_STREAMS.items():
+    AUTHORITATIVE_JSONL_STREAMS[_solver_evidence_key] = (_solver_role, _solver_path)
 
 
 

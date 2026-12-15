@@ -188,3 +188,28 @@ def test_replacement_failure_keeps_queue_and_supports_explicit_retry(monkeypatch
     assert runtime._slots[COMPARISON].input_queue.get_nowait()["pair_id"] == "pair-2"
     assert runtime._outcomes_ready[0].pair_id == "pair-1"
     assert runtime._outcomes_ready[0].status == "FAILED"
+
+
+def test_actor_revalidates_solver_identity_when_pair_and_generation_are_unchanged(monkeypatch):
+    from dataclasses import replace
+    from Workstation.workstation_core.method_evaluation import METHOD_EVALUATION_REQUEST_SCHEMA_V2
+    from Workstation.workstation_core.method_evaluation_workers import _MethodEvaluationRuntime, _WorkerSlot
+    first = replace(request(COMPARISON, 1), schema=METHOD_EVALUATION_REQUEST_SCHEMA_V2,
+        solver_id="first", solver_config_id="config:first", solver_run_id="run:first",
+        observation_set_id="observations")
+    second = replace(first, solver_id="second", solver_config_id="config:second", solver_run_id="run:second")
+    runtime = _MethodEvaluationRuntime(start_workers=False)
+    runtime.submit((first, second))
+    slot = _WorkerSlot(COMPARISON, SimpleNamespace(), queue.Queue(), queue.Queue(), 2, current=second)
+    runtime._slots[COMPARISON] = slot
+    runtime._slot_generations[COMPARISON] = 2
+    stopped = []
+    monkeypatch.setattr(runtime, "_terminate_slot", lambda value: stopped.append(value) or False)
+    payload = dict(method_id=COMPARISON, worker_generation=2, pair_id=second.pair_id,
+        request_generation=second.request_generation, solver_run_id=first.solver_run_id,
+        measurement_id=second.measurement_id)
+    assert runtime.restart_method(payload)["status"] == "REJECTED"
+    assert not stopped
+    payload["solver_run_id"] = second.solver_run_id
+    assert runtime.restart_method(payload)["status"] == "FAILED"
+    assert stopped == [slot]

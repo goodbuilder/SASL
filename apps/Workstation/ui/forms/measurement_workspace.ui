@@ -29,7 +29,7 @@
      <property name="title">
       <string>Run</string>
      </property>
-     <layout class="QHBoxLayout" name="runGroupLayout" stretch="0,0,0,1">
+     <layout class="QHBoxLayout" name="runGroupLayout" stretch="0,0,0,0,1">
       <item>
        <widget class="QPushButton" name="previewButton">
         <property name="text">
@@ -45,6 +45,12 @@
         <property name="toolTip">
          <string>Request Measurement start/stop at any lifecycle state. Unsafe requests are reported by the runtime without disabling this control.</string>
         </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="compareAllSolversButton">
+        <property name="text"><string>모든 결과로 비교 측정</string></property>
+        <property name="toolTip"><string>계산된 모든 Solver 결과로 동일 영상 쌍을 비교합니다. 측정 중에는 결과만 새로고침하며 측정을 중지하지 않습니다.</string></property>
        </widget>
       </item>
       <item>

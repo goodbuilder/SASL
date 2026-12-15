@@ -68,6 +68,8 @@ class MeasurementWorkspace(QtWidgets.QWidget):
             button.setEnabled(invoke_command is not None)
             if invoke_command is not None:
                 button.clicked.connect(lambda _checked=False, command=command_id: invoke_command(command))
+        self.compareAllSolversButton.setEnabled(invoke_command is not None)
+        self.compareAllSolversButton.clicked.connect(self._compare_all_solver_results)
         self.finalize_session_button = self.measurementPackageFinalize
         self.finalize_session_button.setProperty("commandId", "session.finalize")
         self.finalize_session_button.clicked.connect(self._finalize_measurement_package)
@@ -136,6 +138,8 @@ class MeasurementWorkspace(QtWidgets.QWidget):
         load_form("measurement_method.ui", method_group)
         self.measurement_method_combo = method_group.measurementMethodCombo
         self.measurement_method_combo.currentIndexChanged.connect(self._measurement_method_selected)
+        self.measurement_solver_combo = method_group.measurementSolverCombo
+        self.measurement_solver_combo.currentIndexChanged.connect(self._measurement_solver_selected)
         self.measurement_method_status = method_group.methodStatus
         self.measurement_method_status.setObjectName("statusStrip")
         self.measurement_fill_method_combo = method_group.measurementFillMethodCombo
@@ -157,7 +161,9 @@ class MeasurementWorkspace(QtWidgets.QWidget):
         result_reader = getattr(self.backend, "measurement_results_snapshot", None)
         self.method_results_pane = MeasurementComparisonPane(
             result_reader if callable(result_reader) else lambda *_args: {
-                "rows": [], "reason": "기록 결과 없음 · results snapshot unavailable"}, self)
+                "rows": [], "reason": "기록 결과 없음 · results snapshot unavailable"}, self,
+            drone_reader=getattr(self.backend, "drone_telemetry_snapshot", None),
+        )
         details_layout.addWidget(self.method_results_pane)
         quality_group = QtWidgets.QGroupBox("Quality")
         quality_group.hide()  # Legacy adapters retained; visible results use pair records.
@@ -611,10 +617,85 @@ class MeasurementWorkspace(QtWidgets.QWidget):
             return {}
         return dict(value) if isinstance(value, Mapping) else {}
 
+    def _measurement_solver_selected(self, _index: int) -> None:
+        combo = self.measurement_solver_combo
+        if bool(combo.property("refreshing")):
+            return
+        row = combo.currentData(QtCore.Qt.UserRole + 1)
+        if not isinstance(row, Mapping) or not row.get("ready"):
+            return
+        selector = getattr(self.backend, "select_measurement_solver", None)
+        if not callable(selector):
+            self.measurement_method_status.setText("Measurement solver selector unavailable")
+            return
+        try:
+            snapshot = selector({name: str(row.get(name) or "") for name in ("method_id", "solver_id", "solver_config_id")})
+        except Exception as exc:
+            self.measurement_method_status.setText(f"Solver 선택 실패: {exc}")
+            self._refresh_measurement_solvers(self._measurement_methods_snapshot())
+            return
+        if isinstance(snapshot, Mapping):
+            self._refresh_measurement_methods(snapshot)
+
+    def _refresh_measurement_solvers(self, values: Mapping[str, object]) -> None:
+        combo = self.measurement_solver_combo
+        method_id = str(self.measurement_method_combo.currentData() or "")
+        candidates = values.get("solver_methods", values.get("all_methods", values.get("ready_methods", ())))
+        rows = []
+        seen = set()
+        for value in candidates if isinstance(candidates, (tuple, list)) else ():
+            if not isinstance(value, Mapping) or value.get("method_id") != method_id:
+                continue
+            key = (str(value.get("solver_id") or ""), str(value.get("solver_config_id") or ""))
+            if not all(key) or key in seen:
+                continue
+            seen.add(key)
+            rows.append(dict(value))
+        selected = (str(values.get("selected_solver_id") or ""), str(values.get("selected_solver_config_id") or ""))
+        signature = (method_id, selected, tuple(
+            (row.get("solver_id"), row.get("solver_config_id"), bool(row.get("ready")), tuple(row.get("reasons", ()) or ()))
+            for row in rows
+        ))
+        if signature == getattr(self, "_solver_combo_signature", None):
+            return
+        self._solver_combo_signature = signature
+        combo.setProperty("refreshing", True)
+        blocker = QtCore.QSignalBlocker(combo)
+        try:
+            combo.clear()
+            if not rows:
+                combo.addItem("기존 방식 · solver 정보 없음", None)
+                combo.setEnabled(False)
+                return
+            selected_index = -1
+            for index, row in enumerate(rows):
+                ready = bool(row.get("ready"))
+                key = (str(row["solver_id"]), str(row["solver_config_id"]))
+                label = f"{key[0]} · {key[1]}" + ("" if ready else " · BLOCKED")
+                combo.addItem(label, key[1])
+                combo.setItemData(index, row, QtCore.Qt.UserRole + 1)
+                combo.setItemData(index, "\n".join(str(reason) for reason in row.get("reasons", ()) or ()), QtCore.Qt.ToolTipRole)
+                item = combo.model().item(index)
+                if item is not None:
+                    item.setEnabled(ready)
+                if key == selected:
+                    selected_index = index
+            if selected_index < 0:
+                combo.insertItem(0, "대표 Solver를 선택하세요", None)
+                selected_index = 0
+            combo.setCurrentIndex(selected_index)
+            combo.setEnabled(any(bool(row.get("ready")) for row in rows))
+        finally:
+            del blocker
+            combo.setProperty("refreshing", False)
+
     def _refresh_measurement_methods(self, snapshot: Mapping[str, object] | None = None) -> None:
         values = dict(snapshot or self._measurement_methods_snapshot())
         ready = values.get("ready_methods")
         rows = [dict(row) for row in ready if isinstance(row, Mapping)] if isinstance(ready, list) else []
+        # Method selection remains one item per category; variants belong to
+        # the representative Solver combo, never duplicate Method entries.
+        rows = list({str(row.get("method_id") or ""): row for row in rows}.values())
         raw_capabilities = values.get("method_capabilities")
         capabilities = (
             [dict(row) for row in raw_capabilities if isinstance(row, Mapping)]
@@ -662,6 +743,7 @@ class MeasurementWorkspace(QtWidgets.QWidget):
                 self.measurement_method_status.setText(
                     "측정 차단 · Calibration/Alignment에서 한 방식의 K,D와 R,t 입력을 준비하세요."
                 )
+                self._refresh_measurement_solvers(values)
                 return
             selected_index = 0
             for index, row in enumerate(rows):
@@ -707,6 +789,7 @@ class MeasurementWorkspace(QtWidgets.QWidget):
             )
         finally:
             self.measurement_method_combo.setProperty("refreshing", False)
+        self._refresh_measurement_solvers(values)
 
     def _connect_panes(self) -> None:
         panel = getattr(self.backend, "panel", self.backend)
@@ -1140,6 +1223,34 @@ class MeasurementWorkspace(QtWidgets.QWidget):
             unavailable_text="Session: Finalize control unavailable",
             pending_text="Session: Finalize requested · waiting for producer drain",
         )
+
+    def _compare_all_solver_results(self) -> None:
+        """Start comparison only from a freshly observed inactive run.
+
+        The existing planner evaluates all ready solver variants. A running
+        interval needs only a display refresh; never send its toggle command.
+        No event-loop yield occurs between the owner snapshot and invocation.
+        """
+        reader = getattr(self.backend, "measurement_run_snapshot", None)
+        if not callable(reader):
+            self._set_run_status_text(self.measurement_status_label, "비교 측정 불가 · 실행 상태를 확인할 수 없습니다")
+            return
+        try:
+            snapshot = reader()
+        except Exception as exc:
+            self._set_run_status_text(self.measurement_status_label, "비교 측정 불가 · " + str(exc))
+            return
+        state = str(snapshot.get("state") or "").upper() if isinstance(snapshot, Mapping) else ""
+        panel = getattr(self.backend, "panel", None)
+        active = state in {"QUEUED", "STARTING", "RUNNING", "STOPPING"} or bool(getattr(panel, "yolo_enabled", False))
+        if active:
+            self.method_results_pane.refresh_results()
+            self._set_run_status_text(self.measurement_status_label, "전체 Solver 비교 측정 중 · 결과 새로고침")
+            return
+        if state not in {"IDLE", "ERROR"} or self.invoke_command is None:
+            self._set_run_status_text(self.measurement_status_label, "비교 측정 불가 · 현재 상태 " + (state or "미확인"))
+            return
+        self.invoke_command("detection.toggle")
 
     def refresh_run_controls(self, snapshot: dict[str, RuntimeStatus], panel: object) -> None:
         camera = snapshot.get("camera.left")

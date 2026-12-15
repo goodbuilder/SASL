@@ -168,6 +168,57 @@ class WirisStereoDistancePanel(QtWidgets.QWidget):
         return owner
 
 
+    def _live_drone_calibration_controller(self):
+        """Compose live Telemetry + shared detector observers, never file input."""
+        owner = getattr(self, "_live_drone_calibration_controller_owner", None)
+        if owner is None:
+            from Workstation.controllers.live_drone_calibration_controller import LiveDroneCalibrationController
+            from Workstation.workstation_core.live_drone_inputs import LiveDroneInputs
+            from Workstation.workstation_core.drone_gnss_calibration import validate_profile
+            def read_health():
+                subscriber = getattr(self, "mavlink_pixhawk", None)
+                return {} if subscriber is None else subscriber.mavlink_health_snapshot("drone")
+            inputs = LiveDroneInputs(
+                read_intrinsics=lambda: self._optical_pose_controller()._intrinsics_snapshot(use_frozen=False),
+                read_camera_gps=self._selected_baseline_gps_states,
+                read_drone_gps=lambda: self.latest_gps.get("drone"),
+                read_health=read_health,
+                read_status=lambda: self._drone_telemetry_controller().drone_telemetry_snapshot(),
+            )
+            def preflight(profile):
+                validate_profile(profile)
+                state = str(self.measurement_run_snapshot().get("state", "")).upper()
+                if state in {"QUEUED", "STARTING", "RUNNING", "STOPPING"}:
+                    raise RuntimeError("측정을 종료한 뒤 저장된 새 보정 파일을 사용하세요.")
+            camera = self._camera_stream_lifecycle_controller()
+            owner = LiveDroneCalibrationController(
+                read_initial=inputs.initial, read_source=inputs.source,
+                make_gps_packet=inputs.gps_packet, make_pair_packet=inputs.pair_packet,
+                read_conditions=inputs.conditions,
+                acquire_detection=camera.acquire_calibration_detection,
+                release_detection=camera.release_calibration_detection,
+                read_capture=camera.calibration_detection_snapshot,
+                profile_root=Path(self.app_root) / "calibration" / "live_drone_gnss",
+                on_use=preflight, parent=self,
+            )
+            self._live_drone_calibration_controller_owner = owner
+        return owner
+
+    def workstation_drone_gnss_calibration_profile(self):
+        owner = getattr(self, "_live_drone_calibration_controller_owner", None)
+        return None if owner is None else owner.active_profile()
+
+    def observe_live_drone_calibration_gps(self, camera, gps):
+        owner = getattr(self, "_live_drone_calibration_controller_owner", None)
+        if owner is not None:
+            owner.observe_gps(camera, gps)
+
+    def observe_live_drone_calibration_pair(self, result):
+        owner = getattr(self, "_live_drone_calibration_controller_owner", None)
+        if owner is not None:
+            owner.observe_pair(result)
+
+
     def _device_runtime_controller(self):
         owner = getattr(self, "_device_runtime_controller_owner", None)
         if owner is None:

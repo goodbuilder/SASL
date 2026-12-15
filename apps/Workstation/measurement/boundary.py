@@ -91,6 +91,16 @@ class MeasurementBoundary:
             ),
         )
 
+    def drone_gnss_profile_input(self) -> ValueInput:
+        """Bind only the dedicated profile snapshot, not its controller."""
+        def snapshot(default: Any) -> Any:
+            reader = getattr(self._host, "workstation_drone_gnss_calibration_profile", None)
+            return reader() if callable(reader) else default
+        return ValueInput(snapshot)
+
+    def live_drone_pair_observer(self) -> ValueInput:
+        return ValueInput(lambda default: getattr(self._host, "observe_live_drone_calibration_pair", default))
+
     def release_primary_retry(self) -> ValueInput:
         return ValueInput(
             lambda default: getattr(

@@ -6,6 +6,10 @@
       <real_time_factor>1.0</real_time_factor>
       <real_time_update_rate>250</real_time_update_rate>
     </physics>
+    <scene>
+      <grid>false</grid>
+      <origin_visual>false</origin_visual>
+    </scene>
     <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics" />
     <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands" />
     <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster" />
@@ -36,6 +40,7 @@
     </spherical_coordinates>
     <light name="sun" type="directional">
       <cast_shadows>true</cast_shadows>
+      <visualize>false</visualize>
       <pose>0 0 20 0 0 0</pose>
       <diffuse>0.8 0.8 0.8 1</diffuse>
       <specular>0.2 0.2 0.2 1</specular>
@@ -134,7 +139,7 @@
           <pose>0 0 0 0 0 1.570796327</pose>
           <geometry>
             <mesh>
-              <scale>0.001 0.001 0.001</scale>
+              <scale>0.01 0.01 0.01</scale>
               <uri>model://wiris_camera/meshes/WIRIS.stl</uri>
             </mesh>
           </geometry>
@@ -241,7 +246,7 @@
           <pose>0 0 0 0 0 1.570796327</pose>
           <geometry>
             <mesh>
-              <scale>0.001 0.001 0.001</scale>
+              <scale>0.01 0.01 0.01</scale>
               <uri>model://wiris_camera/meshes/WIRIS.stl</uri>
             </mesh>
           </geometry>

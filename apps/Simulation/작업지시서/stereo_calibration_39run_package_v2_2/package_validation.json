@@ -1,0 +1,40 @@
+{
+  "status": "PACKAGE_STATIC_PASS",
+  "document_version": "2.2",
+  "package_files_checked": 16,
+  "pdf_pages": 9,
+  "planned_run_slots": 39,
+  "source_files_checked": 25,
+  "changed_live_sources": [],
+  "workbook_preservation": {
+    "status": "PASS",
+    "changed_sheets": [
+      "Guide",
+      "Campaign",
+      "ArtifactContract",
+      "CollectionContract"
+    ],
+    "unchanged_scientific_sheets": [
+      "ParameterCatalog",
+      "Parameters",
+      "RunManifest",
+      "RunParameters",
+      "Requirements",
+      "ObservationContract",
+      "OfflinePlan",
+      "ChangeNotes",
+      "EnvironmentContract"
+    ],
+    "native_features_preserved": true,
+    "native_feature_check": "canonical XML definitions, ranges, formulas and counts; workbook defined names",
+    "original_sha256": "5602cd61677a327caf3acd983bfcb551249a86334d17142cd8371b496fad557f",
+    "new_sha256": "f7231037427709970db234e09f727bf0f190af21af833e0942970b45a8d0368e"
+  },
+  "runtime_ready": false,
+  "campaign_actual_status": "UNVERIFIED",
+  "collected_run_count": null,
+  "authoring_session_flight_execution": false,
+  "analysis_executed": false,
+  "source_mode": "published_sources",
+  "scope": "static package/workbook/source validation; no SITL/preflight/flight/readback qualification"
+}

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+import json
 from pathlib import Path
 
 from PyQt5 import QtCore
@@ -27,6 +28,7 @@ class SessionSaveWorker(QtCore.QObject):
         gnss_base_rows: SpoolRows | None = None,
         extrinsics_comparison_rows: SpoolRows | None = None,
         method_evaluation_bundle_rows: SpoolRows | None = None,
+        solver_evidence: Mapping[str, Sequence[dict[str, object]]] | None = None,
     ) -> None:
         super().__init__()
         self.output_dir = output_dir
@@ -37,6 +39,12 @@ class SessionSaveWorker(QtCore.QObject):
         self.gnss_base_rows = gnss_base_rows
         self.extrinsics_comparison_rows = extrinsics_comparison_rows
         self.method_evaluation_bundle_rows = method_evaluation_bundle_rows
+        # Detach before moving to the worker thread. A later solver run must
+        # not change the evidence of an already-admitted save.
+        self.solver_evidence = (
+            None if solver_evidence is None
+            else json.loads(json.dumps(solver_evidence, ensure_ascii=False, allow_nan=False))
+        )
 
     def _emit_if_alive(self, signal_name: str, *args: object) -> bool:
         """Drop a completed save notification only after Qt application teardown."""
@@ -59,6 +67,7 @@ class SessionSaveWorker(QtCore.QObject):
                 gnss_base_rows=self.gnss_base_rows,
                 extrinsics_comparison_rows=self.extrinsics_comparison_rows,
                 method_evaluation_bundle_rows=self.method_evaluation_bundle_rows,
+                solver_evidence=self.solver_evidence,
             )
         except Exception as exc:
             self._emit_if_alive("failed", str(exc))

@@ -1,0 +1,13 @@
+이 패키지의 작업지시서 v2에 따라 새 Gazebo 교정·검증 39회와 새 MC100 기준 결과를 수행하자.
+$moontaehyung:verify-check와 goal을 사용하라. 이 프롬프트를 실행 요청으로 받은 새 세션에서 시작한다.
+
+1. 이 패키지가 Simulation/작업지시서/stereo_calibration_39run_package_v2에 있다고 보고 상위 Simulation과 저장소 루트를 실제 경로로 확인하라. 경로가 다르면 첨부 패키지 위치와 AGENTS.md로 소유 경로를 먼저 확정한다. 현재 skill 버전을 읽고 기존 산출물·미커밋 변경을 보존한다.
+2. 01_작업지시서_v2.txt,03_experiment_spec_v2.json,04_run_manifest.json,05_execution_readiness.json,06_source_manifest.json을 읽고07_validate_package.py로 패키지를 확인한다. 08_명령_참고.txt의 현재 문법과 구현 필요 기능을 혼동하지 않는다.
+3. 전체39회 신규다. 기존 MC100은 비교용 baseline이고 새 교정 영상에는 새 교정을 한다. 새 root를 사용하고 ID/sequence/requested seed39개는 유지한다. G0는25교정+5V0, G1은6교정+3V0다.
+4. 경로3D속도5m/s와20°를 유지하고MPC_Z_VEL_MAX_DN=2.0을 각 비행 전 독립 readback으로 확인한다. 현재 이 설정은 development에만 전달되므로 정식 단일/전체/resume 경로를 frozen v2 선언에 한해 구현·검증한다. 개발39개를 정식으로 재분류하거나 저수준 controller로 슬롯 관리를 우회하지 않는다. 문서2.0과runtime protocol v1.2를 구분한다.
+5. base_link 원점·world ENU·optical RDF·PX4 NED/FRD·raw camera FLU quaternion을 구분한다. G0실제heading0/0,G1+0.5/-0.5이며주분석초기yaw는둘다0/0이다. G1에Y6를이중주입하지않는다. 실제/초기/추정/오차각을별도저장한다.
+6. 새v2 workbook/source-installed/world/model/환경을검증하고고정하라. preflight는SITL과짧은capture를실제로시작한다. 먼저정적검사·집중회귀·기능연결을통과시킨후실제preflight와pilot네개(G0-P0-R01,G0-P4-R01,G0-V0-R01,G1-P4-R01)를한개씩검증하고나머지35개를진행한다.
+7. trackingP951m는경고이며2m위치RMSE기준과다르다. 성능이좋아질때까지재시도하지않는다. 기술실패는같은ID/seed의새attempt로보존하고공통원인부터해결한다. controller/환경변경전후기록은같은조건으로합치지않는다. formalV0위치오차는방법freeze후에연다.
+8. 기본주분석은새영상의matched200교정/전체새V0평가,IMU0.02°·MC0..99·A/B/C·두자세형식이다. G0Y0 15000,G1primaryzero3600,합18600결과슬롯을명시하고G0/G1반복수5/3을구별한다. 원고MC20은동일결과의0,5,...95부분집합3720이다. legacy analyzer의기본all-yaw/all-scope실행이나oldfit 재사용기를이범위로부르면안된다. 필요한범위선택/집계구현을검증하라.
+9. 기존카메라교정값으로새V0를평가하는것은선택진단이며새교정성능이아니다. 기존baseline과새primary를분리하고기하·K·센서·환경차이를모두기록하라. 6개IMU전수확장/셔플/loss는별도분석계획으로다루며없는결과를추정각비례로채우지않는다.
+10. 실제프로세스handle·지속증거를확인하며새원장docs/changes/paper1-gazebo-v2/verification.md에slice별PASS/FAIL/NOT_RUN을기록한다. 독립검산·전체분모·누락/중복·실패분포·XLSX수식검증·시각QA를마친뒤에만완료한다. 새세션사용자가이프롬프트로실행을요청한범위의단계마다불필요한재승인을요구하지않는다. 기존goal이멈춰있고도구에resume이없다면그상태를정직하게알리고완료로위장하지않는다.

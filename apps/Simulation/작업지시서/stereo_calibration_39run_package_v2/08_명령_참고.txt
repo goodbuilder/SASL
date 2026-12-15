@@ -1,0 +1,34 @@
+현재 코드에서 확인한 문법과 v2 실행 준비 조건
+작업 폴더는 Simulation. PY/WORKBOOK/NEW_ROOT/DEV_ROOT는 새 세션에서 실제 경로로 설정한다.
+
+[정적 plan: 현재 존재]
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py plan --workbook "$WORKBOOK"
+
+[초기화: 파일 생성, 현재 존재]
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py initialize --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+
+[live preflight: SITL+짧은 capture, 비행 없음]
+"$PY" campaigns/stereo_v1_1/campaign_preflight.py --workbook "$WORKBOOK" --output-root "$NEW_ROOT" --action all
+--action all은preflight공간정책을고르는인자이며이명령이39회비행을실행하는것은아니다.
+
+[현재 가능한 별도 development 2.0 형식]
+"$PY" campaigns/stereo_v1_1/campaign_run.py run --output-root "$DEV_ROOT" --run-id G0-P0-R01 --frozen-workbook --development --descent-limit-mps 2.0
+DEV_ROOT도같은workbook으로initialize/preflight가필요하다. 이비행은공식39개에포함되지않는다.
+
+[정식 단일 run: 문법은 존재, v2 2.0 전달 기능은 구현 필요]
+"$PY" campaigns/stereo_v1_1/campaign_run.py run --output-root "$NEW_ROOT" --run-id G0-P0-R01 --frozen-workbook
+현재그대로실행하면요청2.0의전달을보장하지않는다. frozen v2 field에서전달·readback하는기능을구현한뒤사용한다.
+
+[정식 전체 / 재개: 문법은 존재, v2 기능 검증 후 사용]
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py run --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+"$PY" campaigns/stereo_v1_1/workbook_campaign.py resume --output-root "$NEW_ROOT"
+pilot4개를먼저단일run으로검증한뒤전체/재개가완료slot을건너뛰는지확인한다.
+campaign_run.py의all/resume는legacy source manifest경로이므로새XLSX의설정을자동사용한다고가정하지않는다.
+
+[저장 QC 재검사]
+"$PY" campaigns/stereo_v1_1/campaign_run.py qc --output-root "$NEW_ROOT"
+
+[아직 존재하지 않는 v2 전용 기능]
+공식39회requested descent setting의schema/freeze/single/serial/resume전달및before-arm독립readbackgate.
+새G0+G1 primary18600 matched200/fullV0 선택분석/집계.
+새로운CLI이름이나--protocol-version2.0옵션을이파일에서실행가능명령으로제안하지않는다.

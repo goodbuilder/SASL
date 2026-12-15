@@ -136,6 +136,11 @@ OPTICAL_POSE_CONTROLLER_METHODS = (
     "solve_workstation_optical_pose_drone_rtk_multiview",
     "solve_workstation_optical_pose_combined",
     "prepare_workstation_optical_pose_auto_selection",
+    "prepare_workstation_optical_pose_solver_batch",
+    "commit_workstation_optical_pose_solver_run",
+    "workstation_solver_evidence_snapshot",
+    "workstation_optical_pose_rt_comparison",
+    "abort_workstation_optical_pose_solver_batch",
     "commit_workstation_optical_pose_auto_selection",
     "auto_select_workstation_optical_pose_horizon",
     "auto_select_workstation_optical_pose_mountain",
@@ -244,6 +249,13 @@ class OpticalPoseController:
     def __init__(self, panel: object) -> None:
         self.panel = panel
         self._candidate_registry = OpticalCandidateRegistry()
+        from Workstation.optical_pose.solver_batch import SolverEvidenceLedger
+        self._solver_evidence = SolverEvidenceLedger()
+        self._rt_geometry_cache = {}
+        self._rt_evidence_revision = None
+        self._rt_evidence_cache = {}
+        self._solver_batch_contexts = {}
+        self._solver_epoch = 0
         self._review = OpticalReviewState(
             lambda name, value: self._append_event(name, value),
             lambda accepted: self._persist_accepted_suggestion_alignment_row(accepted),
@@ -288,6 +300,16 @@ class OpticalPoseController:
 
     def reset_workstation_optical_pose_session(self) -> None:
         """Clear the current app-lifetime Alignment state explicitly."""
+
+        if any(row.get("status") == "RUNNING" for row in self._solver_evidence.snapshot()["solver_batches"]):
+            raise RuntimeError("finish or cancel the solver batch before resetting Alignment")
+        from Workstation.optical_pose.solver_batch import SolverEvidenceLedger
+        self._solver_evidence = SolverEvidenceLedger()
+        self._rt_geometry_cache.clear()
+        self._rt_evidence_revision = None
+        self._rt_evidence_cache = {}
+        self._solver_batch_contexts.clear()
+        self._solver_epoch += 1
 
         if not bool(getattr(self.panel, "_measurement_session_hierarchy_enabled", True)):
             writer = getattr(self.panel, "append_workstation_data", None)
@@ -1249,88 +1271,106 @@ class OpticalPoseController:
         prior = self._candidate_priors[candidate_ids[0]]
         if any(self._candidate_priors[candidate_id] != prior for candidate_id in candidate_ids[1:]):
             raise ValueError("combined candidates must share the same explicit prior poses")
+        from Workstation.optical_pose.combined_solvers import solve_combined_candidate
         raw_candidate_dofs = payload.get("candidate_dofs")
-        candidate_dofs = raw_candidate_dofs if isinstance(raw_candidate_dofs, Mapping) else {}
-        used: set[str] = set()
-        left_parameters = pose_parameters_from_camera_pose(prior[0])
-        right_parameters = pose_parameters_from_camera_pose(prior[1])
-        for candidate in candidates:
-            # By default a source contributes every axis it optimized. An
-            # operator may instead cherry-pick a subset per candidate_id (e.g.
-            # take only translation from a full-pose Checkerboard/reference
-            # candidate so it can be mixed with a rotation-only Horizon
-            # candidate without an overlap error).
-            override = candidate_dofs.get(candidate.candidate_id)
-            if override is None:
-                selected_names = candidate.optimized_dofs.selected_names
-            else:
-                selected_names = tuple(str(name) for name in override)
-                unknown = set(selected_names) - set(candidate.optimized_dofs.selected_names)
-                if unknown:
-                    raise ValueError(
-                        f"candidate_dofs[{candidate.candidate_id}] selects DOF this candidate "
-                        "did not optimize: " + ", ".join(sorted(unknown))
-                    )
-            side_observable = {side: dict(values) for side, values in candidate.observability_by_side}
-            unobservable = tuple(
-                name
-                for name in selected_names
-                if not all(side_observable[side].get(name, False) for side in ("left", "right"))
-            )
-            if unobservable:
-                raise ValueError(
-                    f"candidate {candidate.candidate_id} axes are not observable on both sides: "
-                    + ", ".join(unobservable)
-                )
-            overlap = used.intersection(selected_names)
-            if overlap:
-                raise ValueError("combined candidates optimize overlapping DOF: " + ", ".join(sorted(overlap)))
-            used.update(selected_names)
-            candidate_mask = PoseDofMask.from_names(selected_names)
-            left_parameters = apply_selected_dofs(
-                left_parameters,
-                pose_parameters_from_camera_pose(candidate.left_pose_ned),
-                candidate_mask,
-            )
-            right_parameters = apply_selected_dofs(
-                right_parameters,
-                pose_parameters_from_camera_pose(candidate.right_pose_ned),
-                candidate_mask,
-            )
-        mask = PoseDofMask.from_names(used)
-        profile_hashes = {
-            dict(candidate.input_hashes).get("operating_intrinsics_profile_sha256", "") for candidate in candidates
-        }
-        profile_hashes.discard("")
-        if len(profile_hashes) > 1:
-            raise ValueError("combined candidates were solved with different operating K,D profiles")
-        quality: list[tuple[str, float]] = []
-        for index, candidate in enumerate(candidates):
-            quality.extend((f"source_{index}_{key}", value) for key, value in candidate.quality_metrics)
-        hashes = [
-            (f"source_candidate_{index}", _payload_sha256(_candidate_mapping(candidate)))
-            for index, candidate in enumerate(candidates)
-        ]
-        if profile_hashes:
-            hashes.append(("operating_intrinsics_profile_sha256", next(iter(profile_hashes))))
-        combined = OpticalPoseCandidate(
-            candidate_id=f"combined-{uuid.uuid4().hex}",
-            method="combined-independent-axis-evidence",
-            left_pose_ned=left_parameters.to_camera_pose_ned(),
-            right_pose_ned=right_parameters.to_camera_pose_ned(),
-            optimized_dofs=mask,
-            observability=_mask_observability(mask),
-            source_observation_ids=tuple(candidate_ids),
-            input_hashes=tuple(hashes),
-            quality_metrics=tuple(quality),
-            warnings=("independent-axis composition; source candidates and shared prior retained",),
-            created_utc_ns=time.time_ns(),
+        combined = solve_combined_candidate(
+            candidates=candidates,
+            priors=prior,
+            candidate_dofs=raw_candidate_dofs if isinstance(raw_candidate_dofs, Mapping) else {},
+            solver_id=str(payload.get("solver_id") or "explicit_dof_selection"),
         )
         self.register_workstation_optical_pose_candidate(combined, prior_poses=prior)
         return self.workstation_optical_pose_snapshot()
 
+    def _solver_context_token(self):
+        if not bool(getattr(self.panel, "_measurement_session_hierarchy_enabled", True)):
+            return (self._solver_epoch, "alignment", "SESSIONLESS")
+        return (self._solver_epoch,
+                str(getattr(self.panel, "_measurement_session_id", "") or getattr(self.panel, "recording_session_id", "") or ""),
+                str(getattr(self.panel, "_measurement_session_state", "IDLE") or "IDLE"))
+
+    def prepare_workstation_optical_pose_solver_batch(self, payload):
+        from Workstation.optical_pose.batch_admission import prepare_solver_batch
+        if any(row.get("status") == "RUNNING" for row in self._solver_evidence.snapshot()["solver_batches"]):
+            raise RuntimeError("a solver batch is already admitted")
+        batch = prepare_solver_batch(self, payload)
+        self._solver_evidence.admit(batch)
+        self._solver_batch_contexts[batch.batch_id] = self._solver_context_token()
+        return batch
+
+    def commit_workstation_optical_pose_solver_run(self, result):
+        self._solver_evidence.validate_result(result)
+        row = result.to_record()
+        expected_context = self._solver_batch_contexts.get(row["batch_id"])
+        current_context = self._solver_context_token()
+        if expected_context != current_context:
+            from Workstation.optical_pose.solver_batch import SolverRunResult
+            row.update(status="STALE", reason="Alignment epoch or recording session changed after admission", pose_solution_id="")
+            self._solver_evidence.commit(SolverRunResult(row))
+            return self.workstation_optical_pose_snapshot(include_frames=False)
+        if result.candidate is not None:
+            try:
+                self.register_workstation_optical_pose_candidate(result.candidate, prior_poses=result.prior_poses)
+            except Exception as exc:
+                from Workstation.optical_pose.solver_batch import SolverRunResult
+                row = result.to_record()
+                row.update(status="COMMIT_FAILED", reason=f"{type(exc).__name__}: {exc}", pose_solution_id="")
+                self._solver_evidence.commit(SolverRunResult(row))
+                raise
+            if result.rotation_context:
+                from Workstation.workstation_core.immutable_json import thaw_json
+                self._candidate_drone_rotation_context[result.candidate.candidate_id] = thaw_json(result.rotation_context)
+        self._solver_evidence.commit(result)
+        return self.workstation_optical_pose_snapshot(include_frames=False)
+
+    def abort_workstation_optical_pose_solver_batch(self, payload):
+        self._solver_evidence.abort_uncommitted(str(payload.get("batch_id") or ""),
+                                               str(payload.get("reason") or "batch worker did not start"),
+                                               status=str(payload.get("status") or "START_FAILED"))
+        return self.workstation_optical_pose_snapshot(include_frames=False)
+
+    def workstation_solver_evidence_snapshot(self):
+        return self._solver_evidence.snapshot()
+
+    def workstation_optical_pose_rt_comparison(self):
+        """Read-only candidate/profile R,t; no images, solving or live DOF fill."""
+        from Workstation.optical_pose.rt_comparison import build_optical_rt_rows
+        from Workstation.optical_pose.solver_batch import optical_solver_catalog
+        from Workstation.workstation_core.measurement_methods import CHECKERBOARD_STEREO
+
+        if self._rt_evidence_revision != self._solver_evidence.rt_revision:
+            self._rt_evidence_cache = self._solver_evidence.rt_snapshot()
+            self._rt_evidence_revision = self._solver_evidence.rt_revision
+        applicability = self._intrinsics_snapshot(use_frozen=False)['applicability']
+        active_profile = getattr(self.panel, 'active_extrinsics_profile',
+                                 getattr(self.panel, 'selected_extrinsics_profile', None))
+        profiles = []
+        for name, source, default_method in (
+            ('active_extrinsics_profile', '적용 R,t 프로파일', ''),
+            ('optical_pose_extrinsics_profile', '저장 광학 R,t 프로파일', ''),
+            ('selected_extrinsics_profile', '선택 R,t 프로파일', ''),
+            ('checkerboard_extrinsics_candidate_profile', 'Checkerboard 계산 프로파일', CHECKERBOARD_STEREO),
+            ('checkerboard_extrinsics_profile', 'Checkerboard 저장 프로파일', CHECKERBOARD_STEREO),
+        ):
+            profile = getattr(self.panel, name, None)
+            if profile is not None:
+                profiles.append({'profile': profile, 'source_label': source,
+                                 'default_method_id': default_method,
+                                 'active': profile is active_profile})
+        active_id = '' if self._active_selection is None else self._active_selection.candidate_id
+        rows = build_optical_rt_rows(
+            catalog=[spec.to_record() for spec in optical_solver_catalog()],
+            candidates=tuple(self._candidates.values()), evidence=self._rt_evidence_cache,
+            active_candidate_id=active_id,
+            current_profile_hash=str(applicability.get('profile_sha256') or ''),
+            geometry_allowed=bool(applicability.get('geometry_allowed')),
+            intrinsics_reasons=applicability.get('reasons', ()), profiles=profiles,
+            geometry_cache=self._rt_geometry_cache,
+        )
+        return {'schema': 'optical-rt-comparison-v1', 'rows': rows}
+
     def workstation_optical_pose_snapshot(self, *, include_frames=True):
-        return optical_pose_snapshot(
+        snapshot = optical_pose_snapshot(
             self.capture_owner,
             self._candidate_registry,
             self._review,
@@ -1341,6 +1381,17 @@ class OpticalPoseController:
             ),
             include_frames=include_frames,
         )
+        evidence = self.workstation_solver_evidence_snapshot()
+        snapshot["solver_evidence"] = evidence
+        snapshot["solver_runs"] = evidence["solver_runs"]
+        configurations = {row["solver_config_id"]: row for row in evidence["solver_configs"]}
+        for candidate_row in snapshot.get("candidates", ()):
+            config = configurations.get(candidate_row.get("solver_config_id"))
+            if config is not None:
+                candidate_row["solver_settings"] = copy.deepcopy(config["settings"])
+        from Workstation.optical_pose.solver_batch import optical_solver_catalog
+        snapshot["solver_catalog"] = [spec.to_record() for spec in optical_solver_catalog()]
+        return snapshot
 
     _zoom = staticmethod(zoom)
 

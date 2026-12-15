@@ -9,6 +9,8 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from dataclasses import dataclass
+from itertools import combinations
 from typing import Any, Mapping
 from Workstation.workstation_core.optical_pose import (
     CameraPoseNed,
@@ -53,9 +55,179 @@ def resolve_mountain_lever_arm(
     return correction, "CALIBRATED"
 
 
+
+@dataclass(frozen=True)
+class CloudRotationResult:
+    """Pure far-field rotation: right_unit_RDF = R_right_from_left * left_unit_RDF.
+
+    Residuals are angles in radians, not Sampson/image-plane distances.
+    The GNSS baseline is deliberately absent from this solver contract.
+    """
+
+    rotation_right_from_left_rdf: tuple
+    total_count: int
+    inlier_indices: tuple[int, ...]
+    outlier_indices: tuple[int, ...]
+    angular_residuals_rad: tuple[float, ...]
+    angular_rms_rad: float
+    angular_p95_rad: float
+    jacobian_rank: int
+    jacobian_condition: float
+    apply_eligible: bool
+    ineligibility_reasons: tuple[str, ...]
+    quality_warnings: tuple[str, ...] = ()
+
+
+def solve_cloud_far_field_rotation(
+    left_bearings_rdf, right_bearings_rdf, *, solver_id="wahba_svd",
+    angular_threshold_rad=0.005, min_inlier_ratio=0.6, max_hypotheses=256,
+) -> CloudRotationResult:
+    """Fit a proper RDF-to-RDF rotation from unit rays, optionally with RANSAC.
+
+    Assumes simultaneously observed far-field static texture: translation
+    parallax is negligible. Unit-ray normalization prevents optical ray length
+    from becoming an unintended weight. Deterministic pair hypotheses are
+    bounded and use angular (radian) consensus; no ground truth or prior enters.
+    """
+    import numpy as np
+
+    if solver_id not in {"wahba_svd", "wahba_ransac"}:
+        raise ValueError(f"unsupported Cloud solver_id: {solver_id}")
+    threshold = float(angular_threshold_rad)
+    if not math.isfinite(threshold) or not 0.0 < threshold < math.pi:
+        raise ValueError("angular_threshold_rad must be finite in (0, pi)")
+    if not 0.0 < float(min_inlier_ratio) <= 1.0 or int(max_hypotheses) <= 0:
+        raise ValueError("invalid Cloud consensus configuration")
+    left = np.asarray(tuple(left_bearings_rdf), dtype=float)
+    right = np.asarray(tuple(right_bearings_rdf), dtype=float)
+    if left.shape != right.shape or left.ndim != 2 or left.shape[1] != 3 or len(left) < 4:
+        raise ValueError("Cloud rotation requires at least four paired RDF rays")
+    if not np.all(np.isfinite(left)) or not np.all(np.isfinite(right)):
+        raise ValueError("Cloud rays must be finite")
+    left_norm, right_norm = np.linalg.norm(left, axis=1), np.linalg.norm(right, axis=1)
+    if np.any(left_norm <= 1e-12) or np.any(right_norm <= 1e-12):
+        raise ValueError("Cloud rays must be nonzero")
+    left, right = left / left_norm[:, None], right / right_norm[:, None]
+
+    def fit(indices):
+        a, b = left[indices], right[indices]
+        # Two nonparallel directions determine a unique proper rotation.
+        if np.linalg.matrix_rank(a, tol=1e-8) < 2 or np.linalg.matrix_rank(b, tol=1e-8) < 2:
+            raise ValueError("Cloud ray directions are degenerate/parallel")
+        u, _values, vt = np.linalg.svd(b.T @ a)
+        correction = np.eye(3)
+        correction[-1, -1] = np.linalg.det(u @ vt)
+        return u @ correction @ vt
+
+    def angular(rotation):
+        predicted = (rotation @ left.T).T
+        # atan2 avoids acos precision loss around exact alignment.
+        return np.arctan2(np.linalg.norm(np.cross(predicted, right), axis=1),
+                          np.einsum("ij,ij->i", predicted, right))
+
+    indices = np.arange(len(left))
+    if solver_id == "wahba_ransac":
+        if len(left) * (len(left) - 1) // 2 <= int(max_hypotheses):
+            pairs = tuple(combinations(range(len(left)), 2))
+        else:
+            rng = np.random.default_rng(20260813)
+            pairs = tuple(tuple(int(v) for v in rng.choice(len(left), 2, replace=False))
+                          for _ in range(int(max_hypotheses)))
+        best = None
+        for pair in pairs:
+            try:
+                hypothesis = fit(list(pair))
+            except ValueError:
+                continue
+            errors = angular(hypothesis)
+            inliers = np.flatnonzero(errors <= threshold)
+            score = (-len(inliers), float(np.sum(np.minimum(errors, threshold) ** 2)))
+            if best is None or score < best[0]:
+                best = (score, inliers)
+        if best is None or len(best[1]) < 4:
+            raise ValueError("Cloud RANSAC found fewer than four angular inliers")
+        indices = best[1]
+    rotation = fit(indices)
+    # Refit consensus until stable, bounded to avoid an unbounded native loop.
+    if solver_id == "wahba_ransac":
+        for _ in range(4):
+            updated = np.flatnonzero(angular(rotation) <= threshold)
+            if len(updated) < 4:
+                raise ValueError("Cloud RANSAC refit lost its minimum consensus")
+            if np.array_equal(updated, indices):
+                break
+            indices, rotation = updated, fit(updated)
+    errors = angular(rotation)
+    inliers = tuple(int(i) for i in np.flatnonzero(errors <= threshold))
+    # Rotation information matrix for unit-vector residuals: sum(I - bb^T).
+    selected = right[list(inliers)] if inliers else right[:0]
+    info = len(selected) * np.eye(3) - selected.T @ selected
+    singular = np.linalg.svd(info, compute_uv=False)
+    tolerance = max(1e-12, float(singular[0]) * 1e-8)
+    rank = int(np.sum(singular > tolerance))
+    # Information eigenvalues are squared singular values of the stacked
+    # unit-vector rotation Jacobian; report its condition, not its square.
+    condition = math.sqrt(float(singular[0] / singular[-1])) if singular[-1] > tolerance else math.inf
+    reasons = []
+    if rank != 3:
+        reasons.append(f"rotation information rank {rank} != 3")
+    if len(inliers) < 4 or len(inliers) / len(left) < min_inlier_ratio:
+        reasons.append("Cloud angular consensus below minimum count/ratio")
+    values = errors[list(inliers)]
+    return CloudRotationResult(
+        rotation_right_from_left_rdf=tuple(tuple(float(v) for v in row) for row in rotation),
+        total_count=len(left), inlier_indices=inliers,
+        outlier_indices=tuple(i for i in range(len(left)) if i not in inliers),
+        angular_residuals_rad=tuple(float(v) for v in errors),
+        angular_rms_rad=float(np.sqrt(np.mean(values ** 2))) if len(values) else math.inf,
+        angular_p95_rad=float(np.percentile(values, 95)) if len(values) else math.inf,
+        jacobian_rank=rank, jacobian_condition=condition, apply_eligible=not reasons,
+        ineligibility_reasons=tuple(reasons),
+        quality_warnings=("far-field rotation assumes negligible parallax and static simultaneous texture",),
+    )
+
+
+def _solve_mountain_multistart(*, left_bearings, right_bearings, baseline, prior, config):
+    """GNSS-direction-constrained fit from deterministic +/-20 degree SO(3) seeds."""
+    import cv2
+    import numpy as np
+
+    seeds = [np.asarray(prior, dtype=float)]
+    for axis in range(3):
+        for sign in (-1.0, 1.0):
+            delta = np.zeros(3)
+            delta[axis] = sign * math.radians(20.0)
+            perturbation, _ = cv2.Rodrigues(delta)
+            seeds.append(perturbation @ seeds[0])
+    results, errors = [], []
+    for seed in seeds:
+        try:
+            results.append(solve_mountain_relative_rotation_robust(
+                left_bearings_rdf=left_bearings, right_bearings_rdf=right_bearings,
+                baseline_direction_left_rdf=baseline,
+                prior_rotation_right_from_left_rdf=seed, config=config,
+            ))
+        except ValueError as exc:
+            errors.append(str(exc))
+    if not results:
+        raise ValueError("all Mountain initializations failed: " + "; ".join(errors))
+    # All seeds are scored on the same full correspondence set and threshold.
+    def score(result):
+        clipped = [min(abs(v), config.inlier_sampson_threshold_normalized) ** 2
+                   for v in result.sampson_residuals_normalized]
+        return (not result.apply_eligible, -len(result.inlier_indices), sum(clipped))
+    return min(results, key=score)
+
+
 def solve_mountain_candidate(
-    payload: Mapping[str, Any], *, profile, priors, reference, annotations, artifacts, rotation_only: bool, simultaneity
+    payload: Mapping[str, Any], *, profile, priors, reference, annotations, artifacts, rotation_only: bool, simultaneity, solver_id: str = "legacy"
 ) -> OpticalPoseCandidate:
+    # Keep the former identifier as an input alias; new catalog/run records
+    # name the existing GNSS-constrained soft-L1 / inlier-gate / LM pipeline.
+    gnss_constrained = solver_id in {"legacy", "gnss_robust_lsq"}
+    allowed = {"legacy", "gnss_robust_lsq", "wahba_svd", "wahba_ransac"} if rotation_only else {"legacy", "gnss_robust_lsq", "mountain_multistart"}
+    if solver_id not in allowed:
+        raise ValueError(f"unsupported {'Cloud' if rotation_only else 'Mountain'} solver_id: {solver_id}")
     points_by_side: dict[str, tuple[tuple[float, float], ...]] = {}
     input_hashes: list[tuple[str, str]] = [("operating_intrinsics_profile_sha256", profile.profile_sha256)]
     source_ids: list[str] = []
@@ -111,13 +283,22 @@ def solve_mountain_candidate(
     left_anchor_sha256 = _payload_sha256(_pose_mapping(left))
     rotation_config = MountainRotationConfig(quality_advisory=True)
     try:
-        solve = solve_mountain_relative_rotation_robust(
-            left_bearings_rdf=left_bearings,
-            right_bearings_rdf=right_bearings,
-            baseline_direction_left_rdf=optical_baseline_left_rdf,
-            prior_rotation_right_from_left_rdf=prior_stereo.rotation_right_from_left_rdf,
-            config=rotation_config,
-        )
+        if solver_id in {"wahba_svd", "wahba_ransac"}:
+            solve = solve_cloud_far_field_rotation(left_bearings, right_bearings, solver_id=solver_id)
+        elif solver_id == "mountain_multistart":
+            solve = _solve_mountain_multistart(
+                left_bearings=left_bearings, right_bearings=right_bearings,
+                baseline=optical_baseline_left_rdf,
+                prior=prior_stereo.rotation_right_from_left_rdf, config=rotation_config,
+            )
+        else:
+            solve = solve_mountain_relative_rotation_robust(
+                left_bearings_rdf=left_bearings,
+                right_bearings_rdf=right_bearings,
+                baseline_direction_left_rdf=optical_baseline_left_rdf,
+                prior_rotation_right_from_left_rdf=prior_stereo.rotation_right_from_left_rdf,
+                config=rotation_config,
+            )
     except ValueError as exc:
         raise ValueError(f"GNSS + Mountain rotation solve failed: {exc}") from exc
 
@@ -217,8 +398,14 @@ def solve_mountain_candidate(
     ]
     warnings.extend(solve.quality_warnings)
     warnings.extend(gnss_details.get("quality_warnings", ()))
-    warnings.append("gate_policy=mountain-cloud-availability-v1; quality thresholds are advisory")
-    input_hashes.append(("gate_policy", "mountain-cloud-availability-v1"))
+    if isinstance(solve, CloudRotationResult):
+        warnings.append("gate_policy=cloud-angular-consensus-v1; angular consensus and rotation rank are required")
+        input_hashes.append(("gate_policy", "cloud-angular-consensus-v1"))
+    else:
+        warnings.append("gate_policy=mountain-cloud-availability-v1; quality thresholds are advisory")
+        input_hashes.append(("gate_policy", "mountain-cloud-availability-v1"))
+    if solver_id != "legacy":
+        input_hashes.append(("rotation_solver_id", solver_id))
     input_hashes.extend(
         (("yaw90_reference_sha256", reference["sha256"]), ("reference_source", "capture_gnss_yaw90_p1_roll_pitch"))
     )
@@ -226,7 +413,8 @@ def solve_mountain_candidate(
     if rotation_only:
         warnings.append(
             "correspondences are far-field sky/cloud texture with no ridge bias; the "
-            "GNSS baseline direction only conditions the rotation fit"
+            + ("GNSS baseline direction only conditions the rotation fit" if gnss_constrained
+               else "GNSS baseline is not used by the far-field rotation solver")
         )
         if sync_verified is True:
             warnings.append(
@@ -281,7 +469,12 @@ def solve_mountain_candidate(
         fix_type = gnss_details.get(f"{side}_fix_type")
         if fix_type is not None:
             quality.append((f"gnss_{side}_fix_type", float(fix_type)))
-    if math.isfinite(solve.sampson_rms_normalized) and math.isfinite(solve.sampson_p95_normalized):
+    if isinstance(solve, CloudRotationResult):
+        quality.extend((("angular_rms_rad", solve.angular_rms_rad),
+                        ("angular_p95_rad", solve.angular_p95_rad)))
+        # These angular metrics must never be relabeled as Sampson/pixel errors.
+        quality = [(key, value) for key, value in quality if math.isfinite(value)]
+    elif math.isfinite(solve.sampson_rms_normalized) and math.isfinite(solve.sampson_p95_normalized):
         quality.extend(
             (
                 ("sampson_rms_normalized", float(solve.sampson_rms_normalized)),

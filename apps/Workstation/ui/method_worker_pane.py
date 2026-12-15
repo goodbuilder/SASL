@@ -105,6 +105,8 @@ class MethodWorkerRecoveryPane(QtWidgets.QGroupBox):
             "expected_worker_generation": row.get("worker_generation"),
             "expected_pair_id": row.get("pair_id"),
             "expected_request_generation": row.get("request_generation"),
+            **({"expected_solver_run_id": row["solver_run_id"]}
+               if row.get("solver_run_id") else {}),
         }
         self.restart_button.setEnabled(False)
         try:

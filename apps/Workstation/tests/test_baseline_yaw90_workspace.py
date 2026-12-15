@@ -13,6 +13,12 @@ from Workstation.status_model import StatusModel
 from Workstation.workspaces import AlignmentWorkspace
 
 
+def _open_mountain(workspace):
+    tabs = workspace.operation_tabs
+    tabs.setCurrentIndex(next(index for index in range(tabs.count())
+                              if tabs.tabText(index) == "Mountain + GNSS"))
+
+
 def snapshot():
     return {
         "attitudes": [{"label": side, "roll_deg": 1.25, "pitch_deg": -2.5, "state": "CURRENT", "age_s": 0.1}
@@ -221,7 +227,7 @@ def test_center_line_is_local_and_source_is_untouched(workstation_qapplication):
 def test_tab_keeps_optical_objects_and_annotation_mode(workstation_qapplication):
     workspace = AlignmentWorkspace(Backend(), StatusModel(), lambda: None)
     pane = workspace.optical_pose_pane
-    workspace.operation_tabs.setCurrentIndex(0)
+    _open_mountain(workspace)
     old_views = dict(pane.annotation_views)
     mode = pane.annotation_mode_combo.currentData()
     workspace.open_baseline_yaw90()
@@ -229,7 +235,7 @@ def test_tab_keeps_optical_objects_and_annotation_mode(workstation_qapplication)
     assert pane.preview_group.isHidden()
     assert pane.candidate_review_widget.isHidden()
     assert pane.annotation_mode_combo.currentData() == mode
-    workspace.operation_tabs.setCurrentIndex(0)
+    _open_mountain(workspace)
     assert not pane.preview_group.isHidden()
     assert not pane.candidate_review_widget.isHidden()
     assert pane.annotation_views == old_views
@@ -251,7 +257,7 @@ def test_tab_restores_outer_scroll_and_splitter(workstation_qapplication):
     workspace.open_baseline_yaw90()
     workstation_qapplication.processEvents()
     assert scroll.verticalScrollBar().value() == 0
-    workspace.operation_tabs.setCurrentIndex(0)
+    _open_mountain(workspace)
     workstation_qapplication.processEvents()
     assert scroll.verticalScrollBar().value() == before
     scroll.close()
@@ -319,7 +325,7 @@ def test_leaving_setup_clears_only_its_inspector_details(workstation_qapplicatio
     assert window.inspector._selection["value"] == "90.00°"
     assert "CURRENT" in window.inspector._selection["freshness"]
 
-    window.alignment.operation_tabs.setCurrentIndex(0)
+    _open_mountain(window.alignment)
     count = len(reads)
     data["baseline"].update(baseline_azimuth_deg=135.0, baseline_state="STALE", baseline_age_s=30.0)
     window._refresh_evidence_from_poll(window.status_adapter.model.snapshot())
@@ -336,7 +342,7 @@ def test_leaving_setup_clears_only_its_inspector_details(workstation_qapplicatio
         "processing.alignment", {"selection": "unrelated candidate", "value": "retained"},
         window.status_adapter.model,
     )
-    window.alignment.operation_tabs.setCurrentIndex(1)
+    window.alignment.operation_tabs.setCurrentWidget(window.alignment.baseline_yaw90_pane)
     assert window.inspector._selection["selection"] == "unrelated candidate"
     window.close()
 
@@ -380,7 +386,7 @@ def test_visible_setup_follows_viewport_height_changes(workstation_qapplication,
     settle_and_check()
 
     # Stop coalesced resize work when another Method is shown.
-    window.alignment.operation_tabs.setCurrentIndex(0)
+    _open_mountain(window.alignment)
     for _ in range(4):
         workstation_qapplication.processEvents()
     hidden_height = pane.previews["left"].height()

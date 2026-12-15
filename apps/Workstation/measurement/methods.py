@@ -11,7 +11,7 @@ import json
 import math
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from Workstation.workstation_core.calibration import (
     intrinsics_content_sha256,
     without_stereo_extrinsics,
@@ -22,6 +22,7 @@ from Workstation.workstation_core.measurement_methods import (
     COMBINED_HYBRID,
     DEFAULT_MEASUREMENT_METHOD_FALLBACK_ORDER,
     DRONE_RTK_MULTIVIEW,
+    DRONE_GNSS_CALIBRATED,
     DRONE_RTK_ROTATION_HYBRID,
     HORIZON_HYBRID,
     MEASUREMENT_FILL_LIVE_GNSS,
@@ -42,6 +43,7 @@ from Workstation.workstation_core.measurement_methods import (
     compatible_measurement_fill_source,
     default_measurement_method_fill_policy,
     latest_status_by_method,
+    latest_status_by_solver,
     measurement_method_id_for_candidate,
     normalize_measurement_method_fallback_order,
     normalize_measurement_method_fill_policy,
@@ -63,6 +65,7 @@ from typing import Any, Callable
 from Workstation.measurement import limits
 from Workstation.measurement.ports import ValueInput
 from Workstation.measurement.optical_inputs import OpticalMeasurementInputs
+from Workstation.measurement.drone_gnss import detached_profile, selected_profile, profile_status
 from Workstation.measurement.state import (
     UNSET,
     read,
@@ -93,6 +96,7 @@ class MethodSelectionInputs:
     _measurement_package_detection_started: ValueInput
     append_workstation_run_event: ValueInput
     latest_extrinsics: ValueInput
+    drone_gnss_calibration_profile: ValueInput = field(default_factory=lambda: ValueInput(lambda default: default))
 
 
 @dataclass(frozen=True)
@@ -102,13 +106,19 @@ class MethodSelectionActions:
     _cached_measurement_gps_states: Callable[..., Any]
     panel__gps_baseline_usable_for_translation: ValueInput
     _gnss_readiness_config: Callable[..., Any]
-    panel__measurement_baseline_yaw_reverse: ValueInput
     _baseline_yaw_selection_preview: Callable[..., Any]
     _geometry_evidence_sha256: Callable[..., Any]
+    _record_solver_selection: Callable[..., Any] | None = None
 
 
 class MethodSelectionService:
     """Method configuration, readiness and selection."""
+
+    @staticmethod
+    def _solver_candidate_key(method_id, candidate):
+        solver = getattr(candidate, "solver_id", "")
+        config = getattr(candidate, "solver_config_id", "")
+        return f"{method_id}/{solver}/{config}" if solver else method_id
 
     def __init__(
         self,
@@ -218,6 +228,8 @@ class MethodSelectionService:
                     metadata.get("measurement_preferred_method", global_preferred)
                 )
             )
+            self.state._measurement_selected_solver_id = str(metadata.get("measurement_selected_solver_id") or "")
+            self.state._measurement_selected_solver_config_id = str(metadata.get("measurement_selected_solver_config_id") or "")
             self.state._measurement_active_fallback_order = (
                 normalize_measurement_method_fallback_order(
                     metadata.get("measurement_method_fallback_order", global_order)
@@ -333,11 +345,12 @@ class MethodSelectionService:
             method_id = measurement_method_id_for_candidate(candidate.method)
             if method_id is None:
                 continue
-            current = latest_candidates.get(method_id)
+            candidate_key = self._solver_candidate_key(method_id, candidate)
+            current = latest_candidates.get(candidate_key)
             if current is None or int(candidate.created_utc_ns or 0) >= int(
                 getattr(current, "created_utc_ns", 0) or 0
             ):
-                latest_candidates[method_id] = candidate
+                latest_candidates[candidate_key] = candidate
         frozen_inputs: dict[str, object] = {
             PIXHAWK_RTK_LIVE: {
                 "kind": "live_at_pair",
@@ -371,7 +384,8 @@ class MethodSelectionService:
                 "operating_intrinsics": operating_intrinsics,
             }
             frozen_objects[CHECKERBOARD_STEREO] = checkerboard_draft
-        for method_id, candidate in latest_candidates.items():
+        for candidate_key, candidate in latest_candidates.items():
+            method_id = measurement_method_id_for_candidate(candidate.method)
             prior = getattr(owner, "_candidate_priors", {}).get(candidate.candidate_id)
             mapper = getattr(owner, "_candidate_mapping_with_prior", None)
             mapping = (
@@ -383,14 +397,27 @@ class MethodSelectionService:
                     "created_utc_ns": candidate.created_utc_ns,
                 }
             )
-            frozen_inputs[method_id] = {
+            frozen_inputs[candidate_key] = {
                 "kind": "optical_pose_draft",
                 "instance_id": f"frozen-draft:{candidate.candidate_id}",
                 "candidate_id": candidate.candidate_id,
                 "candidate": mapping,
                 "operating_intrinsics": operating_intrinsics,
             }
-            frozen_objects[method_id] = candidate
+            frozen_objects[candidate_key] = candidate
+        # Freeze the own-K bundle independently of the global operating profile.
+        try:
+            drone_profile = detached_profile(self.inputs.drone_gnss_calibration_profile.get(None))
+            if drone_profile is not None:
+                frozen_inputs[DRONE_GNSS_CALIBRATED] = {
+                    "kind": "drone_gnss_calibration_bundle",
+                    "instance_id": f"drone-gnss:{drone_profile['profile_sha256']}",
+                    "profile_id": drone_profile["profile_id"],
+                    "content_sha256": drone_profile["profile_sha256"], "profile": drone_profile,
+                }
+                frozen_objects[DRONE_GNSS_CALIBRATED] = drone_profile
+        except (KeyError, TypeError, ValueError, RuntimeError, OverflowError) as exc:
+            frozen_inputs[DRONE_GNSS_CALIBRATED] = {"kind": "invalid_drone_gnss_calibration_bundle", "profile_error": str(exc)}
         for method_id in MEASUREMENT_METHOD_IDS[1:]:
             frozen_inputs.setdefault(
                 method_id,
@@ -409,6 +436,8 @@ class MethodSelectionService:
         return {
             "measurement_method_config_schema": "measurement-method-config-v1",
             "measurement_preferred_method": preferred,
+            "measurement_selected_solver_id": self.state._measurement_selected_solver_id,
+            "measurement_selected_solver_config_id": self.state._measurement_selected_solver_config_id,
             "measurement_method_fallback_order": list(order),
             "measurement_method_fill_policy": default_measurement_method_fill_policy(),
             "measurement_baseline_yaw_reverse": bool(
@@ -640,7 +669,8 @@ class MethodSelectionService:
         if not str(self.inputs._measurement_id.get("") or ""):
             return bool(setting_reader("measurement_baseline_yaw_reverse", default))
         if self.state._measurement_baseline_yaw_reverse is not UNSET:
-            return bool(self.actions.panel__measurement_baseline_yaw_reverse.get(None))
+            # Read the run's frozen boolean, not a callback object (always truthy).
+            return bool(self.state._measurement_baseline_yaw_reverse)
         return bool(setting_reader("measurement_baseline_yaw_reverse", default))
 
     def _measurement_method_statuses(self) -> tuple[MeasurementMethodStatus, ...]:
@@ -876,7 +906,7 @@ class MethodSelectionService:
             method_id = measurement_method_id_for_candidate(candidate.method)
             if method_id is None:
                 continue
-            frozen_row = frozen_inputs.get(method_id)
+            frozen_row = frozen_inputs.get(self._solver_candidate_key(method_id, candidate))
             frozen_row = frozen_row if isinstance(frozen_row, Mapping) else {}
             frozen_candidate_id = str(frozen_row.get("candidate_id") or "")
             if frozen_candidate_id and candidate.candidate_id != frozen_candidate_id:
@@ -927,7 +957,11 @@ class MethodSelectionService:
                 reasons.append("candidate operating K,D profile SHA-256 missing")
             elif expected_profile_hash != current_profile_hash:
                 reasons.append("candidate K,D differs from active K,D")
-            if method_id == HORIZON_HYBRID:
+            if method_id == CHECKERBOARD_STEREO:
+                missing = set(POSE_DOF_NAMES) - set(observed_by_side["right"])
+                if missing:
+                    reasons.append("right Checkerboard relative pose incomplete: " + ",".join(sorted(missing)))
+            elif method_id == HORIZON_HYBRID:
                 for side in ("left", "right"):
                     if not {"roll_deg", "pitch_deg"} <= set(observed_by_side[side]):
                         reasons.append(f"{side} Horizon Roll/Pitch not observable")
@@ -944,6 +978,8 @@ class MethodSelectionService:
                             f"{side} Cloud far-field rotation not observable"
                         )
             elif method_id in {
+                PIXHAWK_RTK_LIVE,
+                PIXHAWK_RP_GPS_BASELINE_YAW,
                 MOUNTAIN_GNSS,
                 DRONE_RTK_MULTIVIEW,
                 TERRAIN_PNP,
@@ -966,6 +1002,9 @@ class MethodSelectionService:
                     key = f"{side}.{dof}"
                     if dof in observed_by_side[side]:
                         fill_sources[key] = f"candidate:{candidate.candidate_id}"
+                        continue
+                    if method_id == CHECKERBOARD_STEREO and side == "left":
+                        fill_sources[key] = f"reference_prior:{candidate.candidate_id}"
                         continue
                     if not fillable_method:
                         fill_sources[key] = MEASUREMENT_FILL_NONE
@@ -1004,6 +1043,12 @@ class MethodSelectionService:
                     ready=not reasons,
                     reasons=tuple(reasons),
                     candidate_id=candidate.candidate_id,
+                    solver_id=getattr(candidate, "solver_id", ""),
+                    solver_config_id=getattr(candidate, "solver_config_id", ""),
+                    solver_run_id=getattr(candidate, "solver_run_id", ""),
+                    observation_set_id=getattr(candidate, "observation_set_id", ""),
+                    pose_solution_id=candidate.candidate_id if getattr(candidate, "solver_id", "") else "",
+                    batch_id=getattr(candidate, "batch_id", ""),
                     geometry_sha256=hashlib.sha256(
                         json.dumps(
                             {
@@ -1065,6 +1110,12 @@ class MethodSelectionService:
                         ready=not stable_reasons,
                         reasons=stable_reasons,
                         profile_id=loaded_profile.profile_id,
+                        solver_id=str(loaded_metadata.get("solver_id") or ""),
+                        solver_config_id=str(loaded_metadata.get("solver_config_id") or ""),
+                        solver_run_id=str(loaded_metadata.get("solver_run_id") or ""),
+                        observation_set_id=str(loaded_metadata.get("observation_set_id") or ""),
+                        pose_solution_id=str(loaded_metadata.get("candidate_id") or "") if loaded_metadata.get("solver_id") else "",
+                        batch_id=str(loaded_metadata.get("batch_id") or ""),
                         geometry_sha256=(
                             ""
                             if not current_profile_hash
@@ -1089,6 +1140,21 @@ class MethodSelectionService:
                         ),
                     )
                 )
+        # Own-profile readiness must not depend on global K,D being available.
+        try:
+            drone_profile = selected_profile(
+                frozen_declared=measurement_active, frozen_inputs=frozen_inputs,
+                live_reader=lambda: self.inputs.drone_gnss_calibration_profile.get(None),
+            )
+            try:
+                camera_snapshot = owner._intrinsics_snapshot(use_frozen=False)
+            except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+                camera_snapshot = {}
+            camera_evidence = camera_snapshot.get("camera_evidence", {}) if isinstance(camera_snapshot, Mapping) else {}
+            statuses.append(profile_status(drone_profile, camera_evidence))
+        except (KeyError, TypeError, ValueError, RuntimeError, OverflowError) as exc:
+            statuses.append(MeasurementMethodStatus(DRONE_GNSS_CALIBRATED, "drone-gnss:invalid", False,
+                reasons=(f"Drone GNSS calibration unavailable: {exc}",)))
         return tuple(statuses)
 
     def _measurement_fallback_order(self) -> tuple[str, ...]:
@@ -1354,6 +1420,12 @@ class MethodSelectionService:
             preferred_method_id=preferred,
             fallback_order=self._measurement_fallback_order(),
         )
+        preferred_config = self.state._measurement_selected_solver_config_id
+        if preferred_config:
+            explicit = next((row for row in statuses if row.method_id == preferred
+                             and row.solver_config_id == preferred_config and row.ready), None)
+            if explicit is not None:
+                chosen = explicit
         if chosen is None:
             self._clear_selected_measurement_method(reason="no_ready_method")
             return None
@@ -1455,7 +1527,7 @@ class MethodSelectionService:
                 }
                 candidate_rows[side] = observed_values or None
         profile = None
-        if status.method_id == CHECKERBOARD_STEREO:
+        if status.method_id == CHECKERBOARD_STEREO and not status.candidate_id:
             profile = self.inputs.checkerboard_extrinsics_profile.get(None)
         elif status.profile_id and (not status.candidate_id):
             loaded = self.inputs.optical_pose_extrinsics_profile.get(None)
@@ -1514,6 +1586,10 @@ class MethodSelectionService:
             else self._select_measurement_method_for_attempt()
         )
         statuses = self._measurement_method_statuses()
+        if self.state._measurement_selected_solver_config_id:
+            selected = next((row for row in statuses
+                             if row.method_id == read(self.state._measurement_preferred_method_id)
+                             and row.solver_config_id == self.state._measurement_selected_solver_config_id), selected)
         latest = latest_status_by_method(statuses)
         ready = [row for row in latest.values() if row.ready]
         order = self._measurement_fallback_order()
@@ -1605,6 +1681,9 @@ class MethodSelectionService:
             "preferred_method_id": read(self.state._measurement_preferred_method_id),
             "selected_method_id": "" if selected is None else selected.method_id,
             "selected_instance_id": "" if selected is None else selected.instance_id,
+            "selected_solver_id": self.state._measurement_selected_solver_id,
+            "selected_solver_config_id": self.state._measurement_selected_solver_config_id,
+            "solver_methods": [row.to_mapping() for row in latest_status_by_solver(statuses)],
             "selection_reason": read(self.state._measurement_selection_reason),
             "transition_sequence": read(
                 self.state._measurement_method_transition_sequence
@@ -1639,11 +1718,43 @@ class MethodSelectionService:
         if status is None:
             raise ValueError(f"measurement method is not ready: {method_id}")
         self.state._measurement_preferred_method_id = method_id
+        self.state._measurement_selected_solver_id = ""
+        self.state._measurement_selected_solver_config_id = ""
         package = self.inputs._measurement_package.get(None)
         updater = getattr(package, "update_metadata", None)
         if callable(updater):
             updater({"measurement_preferred_method": method_id})
         self._set_selected_measurement_method(status, reason="manual")
+        callback = self.actions._record_solver_selection
+        if callable(callback):
+            callback(method_id=method_id, solver_id="", solver_config_id="")
+        return self.workstation_measurement_methods_snapshot()
+
+    def select_workstation_measurement_solver(self, payload):
+        self._measurement_method_state()
+        if not isinstance(payload, Mapping):
+            raise TypeError("solver selection must be a mapping")
+        method_id = str(payload.get("method_id") or "")
+        solver_id = str(payload.get("solver_id") or "")
+        config_id = str(payload.get("solver_config_id") or "")
+        status = next((row for row in latest_status_by_solver(self._measurement_method_statuses())
+                       if row.method_id == method_id and row.solver_id == solver_id
+                       and row.solver_config_id == config_id and row.ready), None)
+        if status is None or not solver_id or not config_id:
+            raise ValueError("selected measurement solver is not ready")
+        self.state._measurement_preferred_method_id = method_id
+        self.state._measurement_selected_solver_id = solver_id
+        self.state._measurement_selected_solver_config_id = config_id
+        self._set_selected_measurement_method(status, reason="manual_solver")
+        callback = self.actions._record_solver_selection
+        if callable(callback):
+            callback(method_id=method_id, solver_id=solver_id, solver_config_id=config_id)
+        package = self.inputs._measurement_package.get(None)
+        updater = getattr(package, "update_metadata", None)
+        if callable(updater):
+            updater({"measurement_preferred_method": method_id,
+                     "measurement_selected_solver_id": solver_id,
+                     "measurement_selected_solver_config_id": config_id})
         return self.workstation_measurement_methods_snapshot()
 
     def _measurement_candidate(self, candidate_id: str):

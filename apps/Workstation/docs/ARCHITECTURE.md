@@ -1,8 +1,9 @@
 # Workstation ownership and module boundaries
 
-This describes the verified software architecture after the fixed remaining-module follow-up.
-Final isolated regression: **2,696 passed, 1 unsupported-NVENC skip, 0 failures, 0 warnings**.
-The 649 Python source hashes and delegate stub match the tested candidate. The
+This describes current software ownership, including the solver-aware extension below.
+The historical remaining-module baseline had **2,696 passed, 1 unsupported-NVENC skip, 0 failures, 0 warnings**.
+Its 649 source hashes describe that baseline; subsequent solver changes and verification are recorded in
+[the multi-solver ledger](changes/20261101-multi-solver-comparison/verification.md). The
 [current status audit](changes/20261010-remaining-module-decomposition/status-audit.md) separates
 completed ownership changes from hardware and memory qualification limits; the
 [verification ledger](changes/20261010-remaining-module-decomposition/verification.md) preserves
@@ -151,6 +152,34 @@ acceptance, original-generation routing and display decisions. Presentation owns
 Normal Stop keeps application-lifetime method jobs; explicit recovery retains the previously
 introduced identity checks and original-run evidence.
 
+## GCS transmission
+
+The Settings workspace owns editing, startup policy and polling. The standalone
+backend attaches one optional observer at the live pair capture boundary, detaches
+it on Stop TX or shutdown and drains successful recording events on the GUI
+thread. Measurement capture publishes each new frozen input before any recording
+commit. Cached inputs and saved result readers do not publish. GCS never changes
+the primary Method or Solver selection.
+
+`measurement/gcs.py` owns the bounded input queue, evaluation thread and IPv4
+socket. It calls the existing frozen planner and evaluator with only the requested
+Method and Solver, then applies the local geoid to the georeferenced target.
+The worker never calls Qt or the recording controller. UDP errors and missing
+geoid data stay local to TX. The telemetry source, WGS84 conversion, shared
+measurement evidence and existing storage queue retain their original owners.
+`tests/test_gcs_tx.py` exercises these boundaries with simulated stereo data,
+a real panel and a loopback receiver.
+
+The same backend admits either live TX or one manual test session.
+`measurement/gcs_simulation.py` sends nonblocking datagrams on explicit request
+or on the backend's Qt timer. It shares the live encoder and bypasses measurement
+history. The existing Pixhawk subscriber caches the decoded Drone position,
+checks the current link identity and clears it at source reset. No additional
+MAVLink connection or stream request is opened. The simulation checks sample
+age in the receiver's monotonic clock. It projects north/east offsets as local
+WGS84 tangent-plane metres at zero ellipsoid height and separately adds Up
+to received MSL metres. It never passes MSL height as ellipsoid height.
+
 ## Preserved engineering contracts
 
 - Position/GNSS deltas: NED `[north,east,down]`, metres.
@@ -291,6 +320,23 @@ These are scaling observations, not an unlimited-memory guarantee: an individual
 metadata, dynamic schema fields and session measurement inventory remain size-dependent. The
 [raw measurements and limits](changes/20261010-remaining-module-decomposition/verification.md#2026-10-11-implementation-status-and-bounded-memory-evidence)
 are separate from the pending combined regression.
+
+## Derived geographic export owners
+
+`workstation_core/geoid.py` owns a verified local OSGeo EGM96 grid and the lazy
+PROJ height operation. Input is WGS84 latitude/longitude in degrees; output is
+geoid undulation N in metres. `measurement_kml.py` owns KML/status serialization
+from saved `MeasurementSnapshot` results, converting ellipsoid height h to
+absolute EGM96 H=h−N. It never invokes triangulation, live telemetry or GUI code.
+Grid setup is an explicit tool; runtime export performs no download.
+
+The existing `MeasurementWorkbookWriter` sequences this companion export on its
+coalescing background worker after writing the XLSX, including Stop/late outcomes.
+There is no additional worker or authoritative coordinate state. MeasurementRecord
+owns separate export status and error/recovery events; export failure leaves original
+storage health intact. The offline command reuses the journal reader and the same
+exporter. Resource/model provenance is name/hash based; portable model installation
+lives under the Workstation data root. See the [artifact/coordinate contract](RECORDING_SCHEMA.md#derived-google-earth-kml).
 
 ## Optical calculations and active geometry
 
@@ -513,3 +559,59 @@ RecordingWorkspace composes TargetReferenceView. Named backend/controller comman
 workstation_core/target_discovery.py owns preferences and bounded passive searches; target_transport.py owns CRC-decoded receive-only UDP/TCP/serial transports, peer pinning and OS exclusion. The active Telemetry SYS=3 discovery policy and rig command path are not reused for Target identity or transport mutation. PanelApplication projects occupied endpoints and aggregates Target discovery/stop/receiver threads; lifecycle shutdown cancels and joins them before completion. Target source updates emitted during asynchronous Stop return through a QObject receiver on the GUI thread.
 
 TargetReferenceSettings is an immutable nested AppSettings value with explicit atomic Save. Its /dev endpoints are machine-local device contracts. No discovery result, LIVE state or observed peer is persisted as a saved verified connection. WGS84/NED/body FRD observations retain their source contract; display ages use host monotonic time.
+
+
+## Solver-aware execution and evidence
+
+`optical_pose/batch_admission.py` performs owner-thread live reads and detaches input values.
+`solver_batch.py` owns immutable call arguments, run identity and the owner-thread
+`SolverEvidenceLedger`. Pure leaf solvers have no panel, window or file access. The Qt
+`solver_runtime.py` owns one background batch worker and queued delivery; it retains native
+calls until retirement. MainWindow routes commands, prepares jobs and commits returned results;
+it never runs the synchronous controller methods on a worker thread.
+
+The optical controller owns candidate registration and the Alignment/session epoch. Running
+batches prevent reset and initial recording save; changed-context results cannot apply a pose.
+Startup/commit/infrastructure failures preserve completed results and terminalize outstanding
+admissions. Explicit Apply remains a separate state transition. Checkerboard Apply retains an
+unchanged declared left prior anchor without labeling it as an observed camera pose.
+
+Measurement retains Method/config variants through frozen inputs, per-Method worker lanes,
+execution-key result commitment and journal recovery. Representative selection is distinct from
+comparison execution. The recording save owner freezes the solver evidence and full optical
+snapshot together; retries keep that admitted snapshot. Session storage publishes optional v5
+JSONL, derived solver Parquet and XLSX under the existing generation transaction. Legacy v1
+canonical evaluation bytes and optional v4 storage remain supported.
+
+The detailed contract and input schemas are in [MULTI_SOLVER_WORKFLOW.md](MULTI_SOLVER_WORKFLOW.md).
+Architecture HTML was not refreshed; no reader-refresh was requested.
+
+
+## All-source R,t comparison
+
+The original `alignment_live_rt_snapshot` remains a compatible two-sensor query.
+`StandalonePanelBackend.alignment_rt_comparison_snapshot` joins its live rows with
+`OpticalPoseController.workstation_optical_pose_rt_comparison`. The latter uses the pure
+`optical_pose/rt_comparison.py` projection of immutable registry poses, loaded profiles,
+solver catalog and lightweight ledger evidence. A ledger revision avoids copying unchanged
+run/config lists on every poll, and an owner cache retains only displayed candidate geometry.
+No observation images/point sets, nonlinear solvers, recording writes or device commands
+enter this read path. Reset clears the derived caches with their source state.
+
+The view component owns only formatting/filter/selection state. Row IDs include Method and
+configuration/provenance; equal matrices cannot collapse different solver evidence. Live and
+frozen query failures are independent. Logical matrix/translation columns retain compatibility
+while compact virtual-FRD summaries and right-RDF components provide the dense view.
+The comparison is derived from existing authoritative artifacts; no new save schema or
+worker/resource owner is introduced. Architecture HTML refresh was not requested.
+
+The enlarged R,t view uses the same group/table instance in a nonmodal child dialog.
+Its component owns placement restoration; OpticalPosePane preserves Method-dependent
+placement, AlignmentWorkspace exposes a comparison-only refresh, and MainWindow continues
+that narrow refresh while the dialog is visible over another page and closes it on exit.
+The dialog has no independent data source or worker.
+
+
+## Live drone calibration ownership
+
+LiveDroneInputs adapts the selected Drone Pixhawk/Telemetry sample and admitted shared detection pair. LiveDroneSession owns bounded immutable numerical capture, source/stream epochs, joins and prequential reference. LiveDroneCalibrationController owns Start/Stop, one CPU fit, candidate/active separation and owned-file persistence. Its pane receives submit/read_snapshot/changed and existing PreviewChannels only. SensorPresentation and PairCapture expose read-only observers; the latter never polls coordinator twice. CameraStreamLifecycle owns a calibration detection lease and restores only its own request. MainWindow/StandalonePanel compose capabilities. The separate profile-backed Method consumes own-K geometry without target GNSS. [Operational contract](LIVE_DRONE_GNSS_CALIBRATION.md). Architecture HTML refresh was not requested.

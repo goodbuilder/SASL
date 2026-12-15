@@ -521,8 +521,8 @@ def test_alignment_isolates_optical_pose_page_and_preserves_physical_index() -> 
         workspace.operation_tabs.tabText(index)
         for index in range(workspace.operation_tabs.count())
     ] == [
-        "Mountain + GNSS",
         "Baseline Yaw90",
+        "Mountain + GNSS",
         "Horizon",
         "Terrain PnP",
         "Drone Rotation",
@@ -540,10 +540,10 @@ def test_alignment_isolates_optical_pose_page_and_preserves_physical_index() -> 
         for view in workspace.optical_pose_pane.annotation_views.values()
     )
     workspace.select_tab_for_context("processing.alignment")
-    assert workspace.operation_tabs.currentIndex() == 0
-    assert workspace.operation_tabs.tabText(0) == "Mountain + GNSS"
-    workspace.open_baseline_yaw90()
     assert workspace.operation_tabs.currentIndex() == 1
+    assert workspace.operation_tabs.tabText(1) == "Mountain + GNSS"
+    workspace.open_baseline_yaw90()
+    assert workspace.operation_tabs.currentIndex() == 0
     assert workspace.operation_tabs.currentWidget() is workspace.baseline_yaw90_pane
 
     workspace.deleteLater()

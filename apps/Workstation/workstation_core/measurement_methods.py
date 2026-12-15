@@ -19,6 +19,7 @@ HORIZON_HYBRID = "horizon_hybrid"
 MOUNTAIN_GNSS = "mountain_gnss"
 DRONE_RTK_ROTATION_HYBRID = "drone_rtk_rotation_hybrid"
 DRONE_RTK_MULTIVIEW = "drone_rtk_multiview"
+DRONE_GNSS_CALIBRATED = "drone_gnss_calibrated"
 TERRAIN_PNP = "terrain_pnp"
 COMBINED_HYBRID = "combined_hybrid"
 CLOUD_GNSS = "cloud_gnss"
@@ -34,6 +35,7 @@ MEASUREMENT_METHOD_IDS: tuple[str, ...] = (
     TERRAIN_PNP,
     COMBINED_HYBRID,
     CLOUD_GNSS,
+    DRONE_GNSS_CALIBRATED,
 )
 
 DEFAULT_MEASUREMENT_METHOD_FALLBACK_ORDER = MEASUREMENT_METHOD_IDS
@@ -60,9 +62,11 @@ MEASUREMENT_METHOD_LABELS: Mapping[str, str] = {
     TERRAIN_PNP: "Terrain PnP",
     COMBINED_HYBRID: "Combined candidate",
     CLOUD_GNSS: "Cloud far-field rotation + live GNSS",
+    DRONE_GNSS_CALIBRATED: "Drone GNSS Calibrated",
 }
 
 MEASUREMENT_METHOD_REQUIRED_INPUTS: Mapping[str, tuple[str, ...]] = {
+    DRONE_GNSS_CALIBRATED: ("validated Drone GNSS bundle with its own K,D/R,t", "matching native camera raster, serial and zoom when known"),
     PIXHAWK_RTK_LIVE: (
         "exact operating K,D",
         "fresh left/right Pixhawk attitude",
@@ -111,6 +115,7 @@ MEASUREMENT_METHOD_REQUIRED_INPUTS: Mapping[str, tuple[str, ...]] = {
 }
 
 MEASUREMENT_METHOD_MISSING_INSTANCE_REASONS: Mapping[str, str] = {
+    DRONE_GNSS_CALIBRATED: "Drone GNSS calibration profile not loaded or not applicable",
     PIXHAWK_RTK_LIVE: "live Pixhawk/RTK method status unavailable",
     PIXHAWK_RP_GPS_BASELINE_YAW: "live Pixhawk R/P or GPS baseline yaw branch unavailable",
     CHECKERBOARD_STEREO: "checkerboard method status unavailable",
@@ -130,6 +135,9 @@ _LEGACY_METHOD_IDS: Mapping[str, str] = {
 }
 
 _CANDIDATE_METHOD_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("sensor/pixhawk-rtk", PIXHAWK_RTK_LIVE),
+    ("sensor/baseline-yaw90", PIXHAWK_RP_GPS_BASELINE_YAW),
+    ("checkerboard-stereo-solver", CHECKERBOARD_STEREO),
     ("flat-horizon-roll-pitch", HORIZON_HYBRID),
     ("spherical-horizon-roll-pitch", HORIZON_HYBRID),
     ("gnss-constrained-mountain-uv", MOUNTAIN_GNSS),
@@ -267,6 +275,12 @@ class MeasurementMethodStatus:
     warnings: tuple[str, ...] = ()
     requires_live_pixhawk: bool = False
     requires_live_gnss: bool = False
+    solver_id: str = ""
+    solver_config_id: str = ""
+    solver_run_id: str = ""
+    observation_set_id: str = ""
+    pose_solution_id: str = ""
+    batch_id: str = ""
 
     def __post_init__(self) -> None:
         method_id = normalize_measurement_method_id(self.method_id)
@@ -287,6 +301,10 @@ class MeasurementMethodStatus:
         object.__setattr__(self, "warnings", tuple(str(value) for value in self.warnings))
         object.__setattr__(self, "requires_live_pixhawk", bool(self.requires_live_pixhawk))
         object.__setattr__(self, "requires_live_gnss", bool(self.requires_live_gnss))
+        for name in ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "pose_solution_id", "batch_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or value != value.strip():
+                raise ValueError(f"{name} must be a trimmed string")
         if self.ready and self.reasons:
             raise ValueError("ready measurement methods must not contain blocking reasons")
 
@@ -295,7 +313,7 @@ class MeasurementMethodStatus:
         return str(MEASUREMENT_METHOD_LABELS[self.method_id])
 
     def to_mapping(self) -> dict[str, object]:
-        return {
+        result = {
             "method_id": self.method_id,
             "label": self.label,
             "instance_id": self.instance_id,
@@ -312,6 +330,10 @@ class MeasurementMethodStatus:
             "requires_live_pixhawk": self.requires_live_pixhawk,
             "requires_live_gnss": self.requires_live_gnss,
         }
+        result.update({name: getattr(self, name) for name in (
+            "solver_id", "solver_config_id", "solver_run_id", "observation_set_id",
+            "pose_solution_id", "batch_id") if getattr(self, name)})
+        return result
 
 
 def latest_status_by_method(
@@ -329,6 +351,19 @@ def latest_status_by_method(
         ):
             latest[status.method_id] = status
     return latest
+
+
+def latest_status_by_solver(statuses: Sequence[MeasurementMethodStatus]) -> tuple[MeasurementMethodStatus, ...]:
+    """Retain one candidate per solver configuration, in canonical Method order."""
+    latest = {}
+    for status in statuses:
+        key = (status.method_id, status.solver_id, status.solver_config_id)
+        current = latest.get(key)
+        if current is None or (status.ready, status.created_utc_ns, status.instance_id) > (
+                current.ready, current.created_utc_ns, current.instance_id):
+            latest[key] = status
+    return tuple(sorted(latest.values(), key=lambda row: (
+        MEASUREMENT_METHOD_IDS.index(row.method_id), row.solver_id, row.solver_config_id)))
 
 
 def choose_ready_measurement_method(
@@ -378,6 +413,7 @@ __all__ = [
     "compatible_measurement_fill_source",
     "default_measurement_method_fill_policy",
     "latest_status_by_method",
+    "latest_status_by_solver",
     "measurement_method_id_for_candidate",
     "normalize_measurement_method_fallback_order",
     "normalize_measurement_method_fill_policy",

@@ -405,7 +405,8 @@ def test_workstation_exposes_complete_system_settings_surface() -> None:
     app.processEvents()
     settings = window.settings_workspace
     assert window.workspace_host.currentWidget().widget() is settings
-    assert settings.tabs.count() == 7
+    assert settings.tabs.count() == 8
+    assert settings.tabs.tabText(7) == "GCS"
     assert settings.settings_widgets["left_pixhawk_transport"].itemText(0) == "P1 Telemetry Radio"
     assert settings.settings_widgets["right_pixhawk_transport"].itemText(0) == "P2 Telemetry Radio"
     assert settings.settings_widgets["drone_pixhawk_transport"].itemText(0) == "Drone Telemetry Radio"
@@ -705,6 +706,8 @@ def test_workstation_every_flat_app_setting_has_an_editable_surface() -> None:
         "wiris_ftp_timeout_s",
     }
     custom_measurement_method_settings = {
+        "gcs_solver_id",
+        "gcs_solver_config_id",
         "triangulation_extrinsics_source",
         "measurement_preferred_method",
         "measurement_method_fallback_order",
@@ -755,7 +758,7 @@ def test_workstation_every_flat_app_setting_has_an_editable_surface() -> None:
     assert set(calibration_aliases.values()) <= calibration_keys
     from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_IDS
 
-    assert window.settings_workspace.measurement_fallback_list.count() == len(MEASUREMENT_METHOD_IDS) == 10
+    assert window.settings_workspace.measurement_fallback_list.count() == len(MEASUREMENT_METHOD_IDS) == 11
     assert "zoom_level" not in calibration_keys
     assert window.advanced.zoom_level_spin.value() > 0
     assert not set(sync_aliases.values()) & measurement_keys
@@ -1098,3 +1101,44 @@ def test_settings_save_propagates_persistence_rejection() -> None:
     app.processEvents()
     window.deleteLater()
     app.processEvents()
+
+
+def test_gcs_tab_preserves_independent_method_and_destination(tmp_path):
+    from dataclasses import replace
+    from Workstation.ui.settings_workspace import SettingsWorkspace
+    from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_IDS
+    from Workstation.workstation_core.settings import load_settings, save_settings
+
+    path = tmp_path / "settings.json"
+    path.write_text("{}")
+    original = load_settings(path)
+    backend = SimpleNamespace(workstation_settings_snapshot=lambda: vars(load_settings(path)))
+    widget = SettingsWorkspace(backend)
+    try:
+        widget.tabs.setCurrentWidget(widget.gcsTab)
+        widget.show()
+        QtWidgets.QApplication.processEvents()
+        assert widget.gcsMethod.isVisible()
+        assert widget.gcsIp.text() == "127.0.0.1"
+        assert widget.gcsPort.value() == 5006
+        assert widget.gcsMethod.currentData() == ""
+        assert {widget.gcsMethod.itemData(i) for i in range(1, widget.gcsMethod.count())} == set(MEASUREMENT_METHOD_IDS)
+        method = next(m for m in MEASUREMENT_METHOD_IDS if m != original.measurement_preferred_method)
+        widget.gcsMethod.setCurrentIndex(widget.gcsMethod.findData(method))
+        widget.gcsPort.setValue(5506)
+        widget.gcsIp.setText("192.0.2.999")
+        with pytest.raises(ValueError, match="IPv4"):
+            widget.settings_payload()
+        widget.gcsIp.setText("192.0.2.1")
+        payload = widget.settings_payload()
+        save_settings(replace(original, **{k: v for k, v in payload.items() if k.startswith("gcs_")}), path)
+        widget.gcsMethod.setCurrentIndex(0)
+        widget.refresh_from_backend()
+        assert widget.gcsMethod.currentData() == method
+        assert widget.gcsPort.value() == 5506
+        assert widget.gcsIp.text() == "192.0.2.1"
+        assert load_settings(path).measurement_preferred_method == original.measurement_preferred_method
+        assert payload["measurement_method_fallback_order"] == list(original.measurement_method_fallback_order)
+    finally:
+        widget.close()
+        widget.deleteLater()

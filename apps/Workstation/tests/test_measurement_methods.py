@@ -1698,8 +1698,8 @@ def test_cloud_gnss_is_the_tenth_catalog_method() -> None:
     from Workstation.workstation_core.measurement_record import METHOD_SHEET_NAMES as RECORD_SHEETS
     from Workstation.workstation_core.session_review import METHOD_SHEET_NAMES as REVIEW_SHEETS
 
-    assert len(MEASUREMENT_METHOD_IDS) == 10
-    assert MEASUREMENT_METHOD_IDS[-1] == CLOUD_GNSS == "cloud_gnss"
+    assert len(MEASUREMENT_METHOD_IDS) == 11
+    assert MEASUREMENT_METHOD_IDS[9] == CLOUD_GNSS == "cloud_gnss"
     assert "Cloud" in MEASUREMENT_METHOD_LABELS[CLOUD_GNSS]
     assert "configured GNSS translation fill" in MEASUREMENT_METHOD_REQUIRED_INPUTS[CLOUD_GNSS]
     assert CLOUD_GNSS in MEASUREMENT_METHOD_MISSING_INSTANCE_REASONS

@@ -222,6 +222,9 @@ class SensorPresentationController:
     def _update_gps(self, camera: str, gps: GpsPositionState) -> None:
         self.panel.latest_gps[camera] = gps
         self._observe_gnss_frozen_position(camera, gps)
+        observer = getattr(self.panel, "observe_live_drone_calibration_gps", None)
+        if callable(observer):
+            observer(camera, gps)
         if camera in {"left", "right"}:
             publisher = getattr(self.panel, "measurement_source_transition", None)
             if callable(publisher):

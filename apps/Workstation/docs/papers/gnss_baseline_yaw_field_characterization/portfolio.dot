@@ -1,0 +1,21 @@
+digraph portfolio {
+  graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.4", ranksep="0.55", fontname="DejaVu Sans"];
+  node [shape=box, style="rounded,filled", fillcolor="#eff5fb", color="#58718b", fontname="DejaVu Sans", fontsize=12, margin="0.16,0.12"];
+  edge [color="#58718b", fontname="DejaVu Sans", fontsize=10];
+  main [label="USER SELECTED\nGPS baseline yaw 90 degrees", fillcolor="#d5e9fb"];
+  draft [label="Current manuscript\nThree selected Goheung sessions\nLogged behavior and output differences"];
+  review [label="Independent reviewer.toml reviews\nRevise supported findings"];
+  gt [label="Independent GT experiment\nSurvey + calibration + repeated setups", fillcolor="#fff0cc"];
+  choice [shape=diamond, label="Distinct research questions,\nevidence and conclusions?", fillcolor="#fff0cc"];
+  combined [label="Default recommendation\nOne integrated accuracy-validation paper", fillcolor="#dff0df"];
+  split [label="Separate papers only when\ncontributions do not overlap"];
+  timing [label="Parallel candidate: clock-rate study\nHOLD: recover/recollect raw traces"];
+  reliability [label="Parallel candidate: field reliability\nHOLD: replicated qualification"];
+  main -> draft -> review -> gt -> choice;
+  review -> draft [label="material findings", style=dashed];
+  choice -> combined [label="No"];
+  choice -> split [label="Yes; packaging decision"];
+  main -> timing [style=dashed, label="separate question"];
+  main -> reliability [style=dashed, label="separate question"];
+  {rank=same; timing; draft; reliability;}
+}

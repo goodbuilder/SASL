@@ -18,6 +18,7 @@ from .calibration_parts.preview import CalibrationPreview
 from .calibration_parts.inputs import CalibrationInputPicker
 from .calibration_parts.quality import CalibrationQualityPanel
 from .calibration_parts.validation import CalibrationValidationPanel
+from .calibration_parts.live_drone import LiveDroneCalibrationPane
 from .calibration_parts.contracts import PreviewChannel, ValidationActions
 
 
@@ -156,6 +157,7 @@ class CalibrationWorkspace(QtWidgets.QWidget):
         open_advanced: Callable[[], None],
         invoke_command: Callable[[str], bool] | None = None,
         parent: QtWidgets.QWidget | None = None,
+        live_drone_controller=None,
     ) -> None:
         super().__init__(parent)
         self.backend = backend
@@ -319,6 +321,21 @@ class CalibrationWorkspace(QtWidgets.QWidget):
             self._quality.calibration_quality_gate_label.text(),
             self.profile_values["state"].value.text(),
         )
+        if live_drone_controller is not None:
+            self.live_drone_pane = LiveDroneCalibrationPane(
+                submit=live_drone_controller.submit, read_snapshot=live_drone_controller.snapshot,
+                changed=live_drone_controller.changed, preview_channels=sources.preview_channels(),
+                preview_cleared=clear_signal, parent=self,
+            )
+            self.simple_calibration_tabs.addTab(self.live_drone_pane, "실시간 Drone GNSS 보정")
+            def live_surface(index):
+                live = self.simple_calibration_tabs.widget(index) is self.live_drone_pane
+                # Explicit tab changes may alter the surface. Live metric
+                # updates never move controls or change the operator's docks.
+                self.workstationHeader.setVisible(not live)
+                self.advancedCalibrationGroup.setVisible(not live)
+            self.simple_calibration_tabs.currentChanged.connect(live_surface)
+            live_surface(self.simple_calibration_tabs.currentIndex())
         self.simpleLayout.addWidget(self.simple_calibration_tabs)
         self._capture.apply_calibration_capture_snapshot(
             self._capture.calibration_capture_snapshot()
@@ -352,6 +369,11 @@ class CalibrationWorkspace(QtWidgets.QWidget):
         if isinstance(profile, QtWidgets.QLabel) and isinstance(state, QtWidgets.QLabel):
             profile.setText(f"Active bundle: {state.text()}")
 
+
+    def dispose_view_resources(self):
+        pane = getattr(self, "live_drone_pane", None)
+        if pane is not None:
+            pane.dispose_view_resources()
 
     def _build_operation_tabs(self) -> QtWidgets.QTabWidget:
         tabs = load_form("calibration_operations.ui", _ContentSizedOperationTabs())

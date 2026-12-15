@@ -145,6 +145,8 @@ class WorkerRuntimeService:
                 if payload.get("expected_request_generation") is None
                 else int(payload["expected_request_generation"])
             ),
+            **({"expected_solver_run_id": str(payload["expected_solver_run_id"])}
+               if payload.get("expected_solver_run_id") else {}),
         )
         return result
 
@@ -261,6 +263,16 @@ class WorkerRuntimeService:
                 record.selected_method_id = str(
                     read(self.state._measurement_recording_method_id, "") or ""
                 )
+            selected_evidence = evidence.get("_selected", {}) if isinstance(evidence, Mapping) else {}
+            if (not getattr(record, "selected_solver_config_id", "")
+                    and isinstance(selected_evidence, Mapping)
+                    and selected_evidence.get("method_id") == record.selected_method_id
+                    and selected_evidence.get("solver_config_id")):
+                record.set_selected_solver(
+                    method_id=record.selected_method_id,
+                    solver_id=str(selected_evidence.get("solver_id") or ""),
+                    solver_config_id=str(selected_evidence["solver_config_id"]),
+                )
             try:
                 record.register_pair(
                     snapshot.canonical_payload(),
@@ -269,6 +281,8 @@ class WorkerRuntimeService:
                     ),
                     not_attempted=not_attempted,
                     method_evidence=evidence,
+                    **({"submitted_requests": tuple(request.to_mapping() for request in requests)}
+                       if any(request.solver_run_id for request in requests) else {}),
                 )
             except Exception as exc:
                 logger = self.inputs._log.get(None)
@@ -285,8 +299,19 @@ class WorkerRuntimeService:
                     ],
                 )
             return
+        primary_requests = tuple(row for row in requests if row.method_id == PIXHAWK_RTK_LIVE)
+        primary_run = ""
+        if len(primary_requests) > 1:
+            selected_config = str(getattr(record, "selected_solver_config_id", "") or "")
+            chosen = tuple(row for row in primary_requests if row.solver_config_id == selected_config) if selected_config else ()
+            if len(chosen) != 1:
+                chosen = tuple(row for row in primary_requests if row.solver_id == "legacy_unspecified")
+            if len(chosen) != 1:
+                raise ValueError("choose a representative Pixhawk solver before submitting multiple variants")
+            primary_run = chosen[0].solver_run_id
         self._ensure_method_evaluation_coordinator().submit(
-            requests, planned_methods=not_attempted
+            requests, planned_methods=not_attempted,
+            **({"primary_solver_run_id": primary_run} if primary_run else {}),
         )
 
     def _poll_method_evaluations(self) -> None:
@@ -314,6 +339,10 @@ class WorkerRuntimeService:
                     if callable(logger):
                         logger(f"[측정] workbook outcome 기록 실패: {exc}")
         for primary in polled.primary_outcomes:
+            if primary.solver_run_id:
+                # v2 representative selection is resolved from the complete bundle;
+                # do not commit whichever sibling happens to finish first.
+                continue
             selected_method_id = self.actions._selected_method_id_for(
                 primary.measurement_id
             )

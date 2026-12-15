@@ -25,6 +25,7 @@ METHODS = frozenset({"A_rtk_independent", "B_rtk_joint", "C_no_drone_rtk_joint"}
 VARIANTS = frozenset({"RPY_IMU", "YAW_ONLY"})
 CAMERA_ORDER = ("left", "right")
 HUBER_F_SCALE = 1.345
+IMAGE_LOSSES = frozenset({"huber", "squared"})
 
 
 def _finite_array(values, shape: tuple[int, ...], label: str) -> np.ndarray:
@@ -127,6 +128,27 @@ def _image_huber_prior_quadratic_loss(image_rows: int):
         rho[2, indices] = -0.5 / root ** 3
         return rho
     return loss
+
+
+def _image_squared_prior_quadratic_loss(image_rows: int):
+    """Ordinary least-squares rho(z)=z for image and sensor residual rows."""
+    if image_rows < 0:
+        raise ValueError("image_rows must be nonnegative")
+
+    def loss(z):
+        if z.shape[0] < image_rows:
+            raise ValueError("loss input has fewer rows than the image residual block")
+        return np.vstack((z.copy(), np.ones_like(z), np.zeros_like(z)))
+    return loss
+
+
+def _image_weights(standardized: np.ndarray, image_loss: str) -> np.ndarray:
+    """Return inner point-fit weights for standardized scalar image residuals."""
+    if image_loss == "huber":
+        return _huber_weights(standardized)
+    if image_loss == "squared":
+        return np.ones_like(standardized, dtype=float)
+    raise ValueError(f"unsupported image loss: {image_loss}")
 
 
 def _gaussian_rtk_normal_terms(whitener, delta):
@@ -303,7 +325,8 @@ def _ray_initial_points(left_uv, right_uv, cameras, rotations, intrinsics) -> np
 
 
 def _fit_latent_points(left_uv, right_uv, cameras, rotations, intrinsics,
-                       pixel_sigma: float, rtk_positions=None, rtk_covariances=None) -> np.ndarray:
+                       pixel_sigma: float, rtk_positions=None, rtk_covariances=None,
+                       image_loss: str = "huber") -> np.ndarray:
     """Variable-project each 3-D point with damped Gauss-Newton in ENU metres."""
     count = len(left_uv)
     has_rtk = rtk_positions is not None
@@ -334,7 +357,7 @@ def _fit_latent_points(left_uv, right_uv, cameras, rotations, intrinsics,
             residual = (predicted - observed) / pixel_sigma
             scaled_jacobian = jacobian / pixel_sigma
             residual[depth <= 1.0] = 0.0
-            weights = _huber_weights(residual)
+            weights = _image_weights(residual, image_loss)
             weights[depth <= 1.0] = 0.0
             hessian += np.einsum("nki,nk,nkj->nij", scaled_jacobian, weights, scaled_jacobian)
             gradient += np.einsum("nki,nk,nk->ni", scaled_jacobian, weights, residual)
@@ -406,12 +429,12 @@ def triangulate_stereo_pairs(left_uv_px, right_uv_px, *,
 def _joint_residual(parameters: np.ndarray, cameras: dict, variant: str,
                     left_uv: np.ndarray, right_uv: np.ndarray, intrinsics,
                     pixel_sigma: float, rtk_positions=None,
-                    rtk_covariances=None) -> np.ndarray:
+                    rtk_covariances=None, image_loss: str = "huber") -> np.ndarray:
     angles = [_pose_from_parameters(parameters, index, variant, cameras[side])
               for index, side in enumerate(CAMERA_ORDER)]
     rotations = [rotation_world_from_optical(*angle) for angle in angles]
     points = _fit_latent_points(left_uv, right_uv, cameras, rotations, intrinsics,
-                                pixel_sigma, rtk_positions, rtk_covariances)
+                                pixel_sigma, rtk_positions, rtk_covariances, image_loss)
     residuals = []
     for side, observed, rotation in zip(CAMERA_ORDER, (left_uv, right_uv), rotations):
         predicted, _camera, depth = _project(points, cameras[side]["center"], rotation, intrinsics)
@@ -487,7 +510,8 @@ def solve_calibration(*, method: str, attitude_variant: str,
                       sensor_observations: dict, trial_config: dict,
                       image_pairs: list[dict], intrinsics: dict,
                       drone_rtk_observations: list[dict] | None = None,
-                      max_pairs: int | None = None) -> dict:
+                      max_pairs: int | None = None,
+                      image_loss: str = "huber") -> dict:
     """Solve one calibration using only explicit estimator inputs.
 
     GT, physical camera truth, and commanded references are not arguments. C
@@ -500,6 +524,8 @@ def solve_calibration(*, method: str, attitude_variant: str,
         raise ValueError(f"unsupported calibration method: {method}")
     if attitude_variant not in VARIANTS:
         raise ValueError(f"unsupported attitude variant: {attitude_variant}")
+    if image_loss not in IMAGE_LOSSES:
+        raise ValueError(f"unsupported image loss: {image_loss}")
     if method == "C_no_drone_rtk_joint" and drone_rtk_observations is not None:
         raise ValueError("method C input allowlist forbids drone RTK")
     if method in ("A_rtk_independent", "B_rtk_joint") and drone_rtk_observations is None:
@@ -560,7 +586,9 @@ def solve_calibration(*, method: str, attitude_variant: str,
                                  intrinsics_tuple, pixel_sigma)
 
             fit = least_squares(residual, camera_x0,
-                                loss=_image_huber_prior_quadratic_loss(2 * len(selected_pairs)),
+                                loss=(_image_huber_prior_quadratic_loss(2 * len(selected_pairs))
+                                      if image_loss == "huber" else
+                                      _image_squared_prior_quadratic_loss(2 * len(selected_pairs))),
                                 f_scale=HUBER_F_SCALE,
                                 max_nfev=500, x_scale="jac")
             rank, condition = _rank_condition(fit.jac)
@@ -584,10 +612,13 @@ def solve_calibration(*, method: str, attitude_variant: str,
         def residual(parameters):
             return _joint_residual(parameters, cameras, attitude_variant,
                                    left_uv, right_uv, intrinsics_tuple,
-                                   pixel_sigma, rtk_positions, rtk_covariances)
+                                   pixel_sigma, rtk_positions, rtk_covariances,
+                                   image_loss)
 
         fit = least_squares(residual, x0,
-                            loss=_image_huber_prior_quadratic_loss(4 * len(selected_pairs)),
+                            loss=(_image_huber_prior_quadratic_loss(4 * len(selected_pairs))
+                                  if image_loss == "huber" else
+                                  _image_squared_prior_quadratic_loss(4 * len(selected_pairs))),
                             f_scale=HUBER_F_SCALE,
                             max_nfev=500, x_scale="jac")
         rank, condition = _rank_condition(fit.jac)
@@ -606,9 +637,11 @@ def solve_calibration(*, method: str, attitude_variant: str,
         side: rotation_world_from_optical(*estimated[side]).tolist() for side in CAMERA_ORDER
     }
     initial_rotations = {}
+    initial_angles_by_camera = {}
     for side_index, side in enumerate(CAMERA_ORDER):
         initial_angles = _pose_from_parameters(x0, side_index, attitude_variant, cameras[side])
         initial_rotations[side] = rotation_world_from_optical(*initial_angles).tolist()
+        initial_angles_by_camera[side] = [float(value) for value in initial_angles]
     ranks_ok = all(item["rank"] == item["parameter_count"] for item in fit_records)
     optimizers_ok = all(item["success"] for item in fit_records)
     status = "CONVERGED" if optimizers_ok and ranks_ok else (
@@ -637,6 +670,7 @@ def solve_calibration(*, method: str, attitude_variant: str,
             side: cameras[side]["imu_cov"].tolist() for side in CAMERA_ORDER
         },
         "initial_R_WC": initial_rotations,
+        "initial_phi_theta_psi_rad": initial_angles_by_camera,
         "estimated_R_WC": estimated_rotations,
         "estimated_phi_theta_psi_rad": {
             side: [float(value) for value in estimated[side]] for side in CAMERA_ORDER
@@ -654,7 +688,8 @@ def solve_calibration(*, method: str, attitude_variant: str,
         },
         "convergence_status": status,
         "optimizer_policy": {
-            "loss": "Huber", "f_scale_standardized_residual": HUBER_F_SCALE,
+            "loss": "Huber" if image_loss == "huber" else "squared",
+            "f_scale_standardized_residual": HUBER_F_SCALE if image_loss == "huber" else None,
             "loss_scope": "image residuals only",
             "imu_prior_loss": "quadratic whitened Gaussian; r.T inv(Sigma_IMU) r",
             "drone_rtk_loss": "B: quadratic whitened Gaussian in both latent and outer objectives; A: propagated into image covariance; C: absent",

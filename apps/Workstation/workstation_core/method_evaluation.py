@@ -1,9 +1,9 @@
 """Canonical per-method Measurement evaluation contracts.
 
 One matched detection pair owns one immutable snapshot.  Only the methods
-that are actually ready for that pair are submitted; each submitted method
-produces exactly one terminal outcome and outcomes never overwrite one
-another.  There is no compute deadline: a method runs until it returns, the
+that are actually ready for that pair are submitted. Legacy v1 submits one
+result per method; v2 identifies every solver execution explicitly. Every
+submitted execution produces one terminal outcome without overwriting siblings.  There is no compute deadline: a method runs until it returns, the
 worker dies, or the application shuts down.  This module is Qt-free so the
 same evaluator can run in the main process, a reference test, or an
 isolated worker process.
@@ -27,13 +27,43 @@ from Workstation.workstation_core.measurement_controller import (
 )
 from Workstation.workstation_core.measurement_methods import (
     MEASUREMENT_METHOD_IDS,
+    DRONE_GNSS_CALIBRATED,
     PIXHAWK_RTK_LIVE,
 )
 
 METHOD_EVALUATION_SCHEMA = "workstation-method-evaluation-v1"
 METHOD_EVALUATION_REQUEST_SCHEMA = "workstation-method-evaluation-request-v1"
 METHOD_EVALUATION_BUNDLE_SCHEMA = "workstation-method-evaluation-bundle-v1"
+METHOD_EVALUATION_SCHEMA_V2 = "workstation-method-evaluation-v2"
+METHOD_EVALUATION_REQUEST_SCHEMA_V2 = "workstation-method-evaluation-request-v2"
+METHOD_EVALUATION_BUNDLE_SCHEMA_V2 = "workstation-method-evaluation-bundle-v2"
 METHOD_EVALUATION_PRIMARY_METHOD = PIXHAWK_RTK_LIVE
+
+_SOLVER_IDENTITY_FIELDS = (
+    "solver_id", "solver_config_id", "solver_run_id", "observation_set_id",
+    "batch_id", "pose_solution_id",
+)
+
+
+def _validate_solver_identity(value: object, *, version_two: bool) -> None:
+    for name in _SOLVER_IDENTITY_FIELDS:
+        item = getattr(value, name)
+        if not isinstance(item, str) or item != item.strip():
+            raise ValueError(f"{name} must be a trimmed string")
+        if version_two and name in _SOLVER_IDENTITY_FIELDS[:4] and not item:
+            raise ValueError(f"{name} is required for solver-aware evaluations")
+        if not version_two and item:
+            raise ValueError("solver identity requires evaluation schema v2")
+
+
+def _solver_identity_payload(value: object) -> dict[str, str]:
+    return {name: getattr(value, name) for name in _SOLVER_IDENTITY_FIELDS}
+
+
+def _request_outcome_identity(request: MethodEvaluationRequest) -> dict[str, object]:
+    if request.schema == METHOD_EVALUATION_REQUEST_SCHEMA_V2:
+        return {"schema": METHOD_EVALUATION_SCHEMA_V2, **_solver_identity_payload(request)}
+    return {}
 METHOD_EVALUATION_QUEUE_LIMIT = 20
 
 # "TIMEOUT" is accepted only when reading rows written before compute
@@ -220,14 +250,21 @@ class MethodEvaluationRequest:
     reused_inputs: tuple[str, ...] = ()
     enqueued_monotonic_ns: int = field(default_factory=time.monotonic_ns)
     schema: str = METHOD_EVALUATION_REQUEST_SCHEMA
+    solver_id: str = ""
+    solver_config_id: str = ""
+    solver_run_id: str = ""
+    observation_set_id: str = ""
+    batch_id: str = ""
+    pose_solution_id: str = ""
 
     def __post_init__(self) -> None:
         for name in ("snapshot_payload", "attempt_payload"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
         for name in ("blocked_reasons", "reused_inputs"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
-        if self.schema != METHOD_EVALUATION_REQUEST_SCHEMA:
+        if self.schema not in {METHOD_EVALUATION_REQUEST_SCHEMA, METHOD_EVALUATION_REQUEST_SCHEMA_V2}:
             raise ValueError("unsupported method evaluation request schema")
+        _validate_solver_identity(self, version_two=self.schema == METHOD_EVALUATION_REQUEST_SCHEMA_V2)
         if not str(self.measurement_id):
             raise ValueError("measurement_id is required")
         if not str(self.pair_id):
@@ -248,9 +285,15 @@ class MethodEvaluationRequest:
             raise ValueError("a request without an attempt requires blocked_reasons")
         _non_negative_ns(self.enqueued_monotonic_ns, name="enqueued_monotonic_ns")
 
+    @property
+    def execution_key(self) -> tuple[str, str, str]:
+        """Local job identity; the containing pair supplies session/generation identity."""
+        return (self.method_id, self.solver_config_id, self.solver_run_id)
+
     def to_mapping(self) -> dict[str, object]:
         return {
             "schema": self.schema,
+            **(_solver_identity_payload(self) if self.schema == METHOD_EVALUATION_REQUEST_SCHEMA_V2 else {}),
             "measurement_id": self.measurement_id,
             "pair_id": self.pair_id,
             "pair_sequence": int(self.pair_sequence),
@@ -271,6 +314,7 @@ class MethodEvaluationRequest:
         snapshot = payload.get("snapshot_payload")
         return cls(
             schema=str(payload.get("schema") or METHOD_EVALUATION_REQUEST_SCHEMA),
+            **{name: payload.get(name, "") for name in _SOLVER_IDENTITY_FIELDS},
             measurement_id=str(payload.get("measurement_id") or ""),
             pair_id=str(payload.get("pair_id") or ""),
             pair_sequence=int(payload.get("pair_sequence") or 0),
@@ -307,14 +351,21 @@ class MethodEvaluationOutcome:
     completed_monotonic_ns: int = 0
     reused_inputs: tuple[str, ...] = ()
     schema: str = METHOD_EVALUATION_SCHEMA
+    solver_id: str = ""
+    solver_config_id: str = ""
+    solver_run_id: str = ""
+    observation_set_id: str = ""
+    batch_id: str = ""
+    pose_solution_id: str = ""
 
     def __post_init__(self) -> None:
         for name in ("attempt_payload", "result"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
         for name in ("reasons", "warnings", "reused_inputs"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
-        if self.schema != METHOD_EVALUATION_SCHEMA:
+        if self.schema not in {METHOD_EVALUATION_SCHEMA, METHOD_EVALUATION_SCHEMA_V2}:
             raise ValueError("unsupported method evaluation schema")
+        _validate_solver_identity(self, version_two=self.schema == METHOD_EVALUATION_SCHEMA_V2)
         if self.method_id not in MEASUREMENT_METHOD_IDS:
             raise ValueError(f"unsupported measurement method: {self.method_id}")
         if self.status not in METHOD_EVALUATION_STATUSES:
@@ -364,9 +415,15 @@ class MethodEvaluationOutcome:
             return None
         return (self.completed_monotonic_ns - self.worker_started_monotonic_ns) / 1_000_000.0
 
+    @property
+    def execution_key(self) -> tuple[str, str, str]:
+        """Local job identity; the containing pair supplies session/generation identity."""
+        return (self.method_id, self.solver_config_id, self.solver_run_id)
+
     def canonical_payload(self) -> dict[str, object]:
         return {
             "schema": self.schema,
+            **(_solver_identity_payload(self) if self.schema == METHOD_EVALUATION_SCHEMA_V2 else {}),
             "measurement_id": self.measurement_id,
             "pair_id": self.pair_id,
             "pair_sequence": int(self.pair_sequence),
@@ -412,6 +469,7 @@ class MethodEvaluationOutcome:
         attempt_payload = payload.get("attempt_payload")
         outcome = cls(
             schema=str(payload.get("schema") or METHOD_EVALUATION_SCHEMA),
+            **{name: payload.get(name, "") for name in _SOLVER_IDENTITY_FIELDS},
             measurement_id=str(payload.get("measurement_id") or ""),
             pair_id=str(payload.get("pair_id") or ""),
             pair_sequence=int(payload.get("pair_sequence") or 0),
@@ -457,11 +515,12 @@ class MethodEvaluationBundle:
     snapshot_payload: Mapping[str, object] = field(default_factory=dict)
     planned_methods: Mapping[str, str] = field(default_factory=dict)
     schema: str = METHOD_EVALUATION_BUNDLE_SCHEMA
+    primary_solver_run_id: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "snapshot_payload", freeze_json(self.snapshot_payload))
         object.__setattr__(self, "outcomes", tuple(self.outcomes))
-        if self.schema != METHOD_EVALUATION_BUNDLE_SCHEMA:
+        if self.schema not in {METHOD_EVALUATION_BUNDLE_SCHEMA, METHOD_EVALUATION_BUNDLE_SCHEMA_V2}:
             raise ValueError("unsupported method evaluation bundle schema")
         if len(str(self.snapshot_sha256)) != 64 or any(
             character not in "0123456789abcdef"
@@ -473,7 +532,31 @@ class MethodEvaluationBundle:
             if snapshot.canonical_sha256() != self.snapshot_sha256:
                 raise ValueError("bundle snapshot payload does not match snapshot_sha256")
         try:
-            canonical_method_order(outcome.method_id for outcome in self.outcomes)
+            if self.schema == METHOD_EVALUATION_BUNDLE_SCHEMA:
+                if self.primary_solver_run_id:
+                    raise ValueError("primary solver selection requires bundle schema v2")
+                if any(outcome.schema != METHOD_EVALUATION_SCHEMA for outcome in self.outcomes):
+                    raise ValueError("v1 bundle requires v1 outcomes")
+                canonical_method_order(outcome.method_id for outcome in self.outcomes)
+            else:
+                if not self.outcomes:
+                    raise ValueError("at least one evaluation is required")
+                if any(outcome.schema != METHOD_EVALUATION_SCHEMA_V2 for outcome in self.outcomes):
+                    raise ValueError("v2 bundle requires solver-aware outcomes")
+                canonical_method_order(dict.fromkeys(outcome.method_id for outcome in self.outcomes))
+                ranks = [MEASUREMENT_METHOD_IDS.index(outcome.method_id) for outcome in self.outcomes]
+                if ranks != sorted(ranks):
+                    raise ValueError("outcomes must be grouped in canonical method order")
+                if len({outcome.execution_key for outcome in self.outcomes}) != len(self.outcomes):
+                    raise ValueError("duplicate solver execution in bundle")
+                if len({outcome.solver_run_id for outcome in self.outcomes}) != len(self.outcomes):
+                    raise ValueError("duplicate solver_run_id in bundle")
+                primary_outcomes = self.outcomes_for(METHOD_EVALUATION_PRIMARY_METHOD)
+                if self.primary_solver_run_id:
+                    if not any(row.solver_run_id == self.primary_solver_run_id for row in primary_outcomes):
+                        raise ValueError("primary_solver_run_id does not identify a primary-method outcome")
+                elif len(primary_outcomes) > 1:
+                    raise ValueError("multiple primary-method outcomes require primary_solver_run_id")
         except ValueError as exc:
             raise ValueError(f"bundle outcomes must be a canonical order subset: {exc}") from exc
         object.__setattr__(
@@ -493,22 +576,37 @@ class MethodEvaluationBundle:
 
     @property
     def submitted_method_ids(self) -> tuple[str, ...]:
-        return tuple(outcome.method_id for outcome in self.outcomes)
+        return tuple(dict.fromkeys(outcome.method_id for outcome in self.outcomes))
 
-    def outcome_for(self, method_id: str) -> MethodEvaluationOutcome | None:
-        for outcome in self.outcomes:
-            if outcome.method_id == method_id:
-                return outcome
-        return None
+    def outcomes_for(self, method_id: str) -> tuple[MethodEvaluationOutcome, ...]:
+        return tuple(outcome for outcome in self.outcomes if outcome.method_id == method_id)
+
+    def outcome_for(
+        self, method_id: str, *, solver_run_id: str | None = None,
+        solver_config_id: str | None = None,
+    ) -> MethodEvaluationOutcome | None:
+        """Find one explicit result; never silently choose among solver variants."""
+        matches = tuple(
+            row for row in self.outcomes_for(method_id)
+            if (solver_run_id is None or row.solver_run_id == solver_run_id)
+            and (solver_config_id is None or row.solver_config_id == solver_config_id)
+        )
+        if len(matches) > 1:
+            raise ValueError(f"ambiguous outcome for {method_id}; select a solver run")
+        return matches[0] if matches else None
 
     @property
     def primary(self) -> MethodEvaluationOutcome | None:
-        return self.outcome_for(METHOD_EVALUATION_PRIMARY_METHOD)
+        return self.outcome_for(
+            METHOD_EVALUATION_PRIMARY_METHOD,
+            solver_run_id=self.primary_solver_run_id or None,
+        )
 
     def canonical_payload(self) -> dict[str, object]:
         primary = self.primary
         return {
             "schema": self.schema,
+            **({"primary_solver_run_id": self.primary_solver_run_id} if self.schema == METHOD_EVALUATION_BUNDLE_SCHEMA_V2 else {}),
             "measurement_id": self.measurement_id,
             "pair_id": self.pair_id,
             "pair_sequence": int(self.pair_sequence),
@@ -537,6 +635,7 @@ class MethodEvaluationBundle:
             raise TypeError("bundle outcomes must be a list")
         bundle = cls(
             schema=str(payload.get("schema") or METHOD_EVALUATION_BUNDLE_SCHEMA),
+            primary_solver_run_id=str(payload.get("primary_solver_run_id") or ""),
             measurement_id=str(payload.get("measurement_id") or ""),
             pair_id=str(payload.get("pair_id") or ""),
             pair_sequence=int(payload.get("pair_sequence") or 0),
@@ -625,6 +724,7 @@ def evaluate_method_request(
     started_ns = int(worker_started_monotonic_ns or time.monotonic_ns())
     if request.attempt_payload is None:
         return MethodEvaluationOutcome(
+            **_request_outcome_identity(request),
             measurement_id=request.measurement_id,
             pair_id=request.pair_id,
             pair_sequence=request.pair_sequence,
@@ -647,6 +747,7 @@ def evaluate_method_request(
         # inventing a result (the live controller no longer submits such
         # requests, but the contract stays explicit for direct callers).
         return MethodEvaluationOutcome(
+            **_request_outcome_identity(request),
             measurement_id=request.measurement_id,
             pair_id=request.pair_id,
             pair_sequence=request.pair_sequence,
@@ -679,12 +780,22 @@ def evaluate_method_request(
         # condition above is a warning on a computed result.
         status = "BLOCKED"
         reasons = (str(geometry.triangulation_reason or "geometry_unavailable"),)
+    elif request.method_id == DRONE_GNSS_CALIBRATED and (
+        geometry.triangulated.left_depth_m <= 0.0 or geometry.triangulated.right_depth_m <= 0.0
+    ):
+        # This profile-backed method admits only front-facing target pairs.
+        # Preserve signed raw geometry as evidence, without changing any
+        # legacy method's deliberate signed-depth diagnostic policy.
+        status = "BLOCKED"
+        reasons = ("drone_gnss_target_behind_camera",)
+        payload["profile_admission"] = {"accepted": False, "reason": reasons[0]}
     else:
         outcome_warnings = tuple(
             dict.fromkeys((*outcome_warnings, *geometry.estimate.warnings))
         )
         status = "ESTIMATED" if outcome_warnings else "VALID"
     return MethodEvaluationOutcome(
+        **_request_outcome_identity(request),
         measurement_id=request.measurement_id,
         pair_id=request.pair_id,
         pair_sequence=request.pair_sequence,
@@ -716,6 +827,7 @@ def failed_outcome(
     if status not in METHOD_EVALUATION_TERMINAL_FAILURE_STATUSES:
         raise ValueError("failed_outcome requires a terminal failure status")
     return MethodEvaluationOutcome(
+        **_request_outcome_identity(request),
         measurement_id=request.measurement_id,
         pair_id=request.pair_id,
         pair_sequence=request.pair_sequence,
@@ -740,6 +852,9 @@ def failed_outcome(
 
 __all__ = [
     "METHOD_EVALUATION_BUNDLE_SCHEMA",
+    "METHOD_EVALUATION_BUNDLE_SCHEMA_V2",
+    "METHOD_EVALUATION_REQUEST_SCHEMA_V2",
+    "METHOD_EVALUATION_SCHEMA_V2",
     "METHOD_EVALUATION_PRIMARY_METHOD",
     "METHOD_EVALUATION_QUEUE_LIMIT",
     "METHOD_EVALUATION_REQUEST_SCHEMA",

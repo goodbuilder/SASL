@@ -644,3 +644,195 @@ def test_declared_v1_1_keeps_slot_contract_without_external_file(tmp_path):
                          lambda root, strings: _set_numeric_cell(root, "M2", 42))
     with pytest.raises(ValueError, match="seed_requested differs from the v1.1 instruction"):
         read_numeric_workbook(corrupt)
+
+
+def _write_collection_manifest(destination: Path, *, rows=None, headers=None,
+                               include_contract=True) -> None:
+    """Append an independently authored v3 table to the unchanged v2 fixture."""
+    headers = headers or (
+        "contract_id", "schema_version", "pipeline_mode", "px4_scope",
+        "required_descent_limit_mps",
+    )
+    if rows is None:
+        rows = [("raw_stereo_collection", "1.0", "raw_only", "all_three", 2.0)]
+    with zipfile.ZipFile(DEFAULT_WORKBOOK) as original:
+        members = _sheet_member_map(original)
+        workbook = ET.fromstring(original.read("xl/workbook.xml"))
+        relationships = ET.fromstring(original.read("xl/_rels/workbook.xml.rels"))
+        content_types = ET.fromstring(original.read("[Content_Types].xml"))
+        campaign = ET.fromstring(original.read(members["Campaign"]))
+        _set_text_cell(campaign, "A2", "sweep_manifest_v3")
+        modified = {members["Campaign"]: ET.tostring(campaign)}
+        if include_contract:
+            sheets = workbook.find("m:sheets", NS)
+            sheet_id = max(int(sheet.attrib["sheetId"]) for sheet in sheets) + 1
+            relationship_id = f"rIdCollectionContract{sheet_id}"
+            sheet_member = "xl/worksheets/collection_contract.xml"
+            ET.SubElement(sheets, f"{{{NS['m']}}}sheet", {
+                "name": "CollectionContract", "sheetId": str(sheet_id),
+                f"{{{NS['r']}}}id": relationship_id,
+            })
+            ET.SubElement(relationships, "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship", {
+                "Id": relationship_id,
+                "Type": f"{NS['r']}/worksheet",
+                "Target": "worksheets/collection_contract.xml",
+            })
+            ET.SubElement(content_types, "{http://schemas.openxmlformats.org/package/2006/content-types}Override", {
+                "PartName": f"/{sheet_member}",
+                "ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
+            })
+            worksheet = ET.Element(f"{{{NS['m']}}}worksheet")
+            data = ET.SubElement(worksheet, f"{{{NS['m']}}}sheetData")
+            for row_number, values in enumerate([headers, *rows], start=1):
+                row = ET.SubElement(data, f"{{{NS['m']}}}row", {"r": str(row_number)})
+                for column_number, value in enumerate(values, start=1):
+                    if value is None:
+                        continue
+                    cell = ET.SubElement(row, f"{{{NS['m']}}}c", {
+                        "r": f"{chr(64 + column_number)}{row_number}",
+                    })
+                    if isinstance(value, str):
+                        cell.attrib["t"] = "inlineStr"
+                        inline = ET.SubElement(cell, f"{{{NS['m']}}}is")
+                        ET.SubElement(inline, f"{{{NS['m']}}}t").text = value
+                    else:
+                        cell.attrib["t"] = "b" if isinstance(value, bool) else "n"
+                        ET.SubElement(cell, f"{{{NS['m']}}}v").text = (
+                            str(int(value)) if isinstance(value, bool) else str(value)
+                        )
+            modified.update({
+                "xl/workbook.xml": ET.tostring(workbook),
+                "xl/_rels/workbook.xml.rels": ET.tostring(relationships),
+                "[Content_Types].xml": ET.tostring(content_types),
+                sheet_member: ET.tostring(worksheet),
+            })
+        with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as edited:
+            for item in original.infolist():
+                edited.writestr(item, modified.pop(item.filename, original.read(item.filename)))
+            for member, contents in modified.items():
+                edited.writestr(member, contents)
+
+
+def test_manifest_v3_preserves_catalog_geometry_native_protocol_and_all_39_rows(tmp_path):
+    source = tmp_path / "raw_collection.xlsx"
+    _write_collection_manifest(source)
+    expected_contract = {
+        "contract_id": "raw_stereo_collection", "schema_version": "1.0",
+        "pipeline_mode": "raw_only", "px4_scope": "all_three",
+        "required_descent_limit_mps": 2.0,
+    }
+    old_workbook = read_numeric_workbook(DEFAULT_WORKBOOK)
+    workbook = read_numeric_workbook(source)
+    assert workbook["schema_version"] == "sweep_manifest_v3"
+    assert workbook["collection_contract"] == expected_contract
+    assert workbook["catalog"] == old_workbook["catalog"]
+    assert workbook["sheets"] == old_workbook["sheets"]
+    assert workbook["environment_contract"] == old_workbook["environment_contract"]
+    assert "collection_contract" not in old_workbook
+    with zipfile.ZipFile(source) as archive:
+        assert tuple(_sheet_member_map(archive))[-2:] == ("EnvironmentContract", "CollectionContract")
+    plan = build_workbook_plan(source)
+    assert plan["collection_contract"] == expected_contract
+    assert plan["planned_run_count"] == 39
+    assert [row["run_id"] for row in plan["planned_runs"][:4]] == [
+        "G0-P0-R01", "G0-P1-R01", "G0-P2-R01", "G0-P3-R01",
+    ]
+    assert {row["protocol_version"] for row in plan["planned_runs"]} == {"1.2"}
+    assert all(row["collection_contract"] == expected_contract for row in plan["planned_runs"])
+    assert [row["seed_requested"] for row in plan["planned_runs"]] == list(range(2026100501, 2026100540))
+    assert plan["execution_enabled"] is False
+    assert plan["flight_results_present"] is False
+    assert plan["planned_runs"][0]["parameters"]["CameraGeometry"]["left_east_m"] == -12.5
+    assert plan["planned_runs"][0]["parameters"]["CameraGeometry"]["left_up_m"] == 0.1
+
+
+def test_manifest_v3_contract_survives_frozen_plan_and_status_without_flight(tmp_path):
+    source = tmp_path / "raw_collection.xlsx"
+    _write_collection_manifest(source)
+    output = tmp_path / "raw_plan"
+    initialize_workbook_campaign(output, source)
+    frozen_plan = json.loads((output / "workbook_campaign_plan.json").read_text())
+    status = json.loads((output / "run_status.json").read_text())
+    frozen_workbook = read_numeric_workbook(output / "frozen_protocol/input_parameters.xlsx")
+    assert frozen_plan["collection_contract"] == frozen_workbook["collection_contract"]
+    assert all(row["collection_contract"] == frozen_plan["collection_contract"]
+               for row in status["run_slots"])
+    assert all(row["status"] == "PLANNED" and not row["attempts"] for row in status["run_slots"])
+    assert not (output / "원본_실행별").exists()
+
+
+@pytest.mark.parametrize("column,value", [
+    (0, "unrecognized_collection"), (1, "2.0"), (1, 1.0),
+    (2, "capture_and_analysis"), (3, "vehicle_only"),
+    (4, 1.5), (4, -2.0), (4, "2.0"), (4, True), (4, float("nan")),
+    (4, float("inf")), (4, None),
+])
+def test_manifest_v3_rejects_unsupported_or_malformed_collection_contract(tmp_path, column, value):
+    source = tmp_path / "invalid_collection.xlsx"
+    row = ["raw_stereo_collection", "1.0", "raw_only", "all_three", 2.0]
+    row[column] = value
+    _write_collection_manifest(source, rows=[row])
+    with pytest.raises(ValueError, match="CollectionContract"):
+        read_numeric_workbook(source)
+
+
+@pytest.mark.parametrize("row_count", [0, 2])
+def test_manifest_v3_requires_exactly_one_collection_contract_row(tmp_path, row_count):
+    source = tmp_path / "wrong_contract_count.xlsx"
+    row = ("raw_stereo_collection", "1.0", "raw_only", "all_three", 2.0)
+    _write_collection_manifest(source, rows=[row] * row_count)
+    with pytest.raises(ValueError, match="CollectionContract must contain exactly one"):
+        read_numeric_workbook(source)
+
+
+def test_manifest_v3_requires_contract_table_and_exact_header(tmp_path):
+    missing = tmp_path / "missing_contract.xlsx"
+    _write_collection_manifest(missing, include_contract=False)
+    with pytest.raises(ValueError, match="unsupported campaign schema"):
+        read_numeric_workbook(missing)
+    wrong_header = tmp_path / "wrong_contract_header.xlsx"
+    _write_collection_manifest(wrong_header, headers=(
+        "contract_id", "schema_version", "pipeline_mode", "px4_scope", "descent_limit_mps",
+    ))
+    with pytest.raises(ValueError, match="CollectionContract headers"):
+        read_numeric_workbook(wrong_header)
+
+
+def test_manifest_v3_keeps_environment_contract_validation(tmp_path):
+    source = tmp_path / "raw_collection.xlsx"
+    _write_collection_manifest(source)
+    modified = tmp_path / "invalid_environment.xlsx"
+    _edit_manifest_sheet(source, modified, "EnvironmentContract",
+                         lambda root, strings: _set_text_cell(root, "B2", "run_variable"))
+    with pytest.raises(ValueError, match="campaign_fixed/all_runs only"):
+        read_numeric_workbook(modified)
+
+
+def test_manifest_v3_does_not_downgrade_native_runtime_protocol(tmp_path):
+    source = tmp_path / "raw_collection.xlsx"
+    _write_collection_manifest(source)
+    modified = tmp_path / "wrong_protocol.xlsx"
+    _edit_manifest_sheet(source, modified, "Campaign",
+                         lambda root, strings: _set_text_cell(root, "D2", "stereo_calibration_campaign_v1_1"))
+    with pytest.raises(ValueError, match="CollectionContract requires campaign protocol_id"):
+        read_numeric_workbook(modified)
+
+
+def test_collection_contract_absence_preserves_legacy_plan_shape():
+    for source in (DEFAULT_WORKBOOK, LEGACY_DEFAULT_WORKBOOK):
+        plan = build_workbook_plan(source)
+        assert "collection_contract" not in plan
+        assert all("collection_contract" not in row for row in plan["planned_runs"])
+
+
+def test_manifest_v3_plan_cli_exposes_contract_without_enabling_execution(tmp_path, monkeypatch, capsys):
+    from campaigns.stereo_v1_1.workbook_campaign import main
+    source = tmp_path / "raw_collection.xlsx"
+    _write_collection_manifest(source)
+    monkeypatch.setattr(sys, "argv", ["workbook_campaign.py", "plan", "--workbook", str(source)])
+    assert main() == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["collection_contract"]["pipeline_mode"] == "raw_only"
+    assert payload["collection_contract"]["required_descent_limit_mps"] == 2.0
+    assert payload["planned_run_count"] == 39
+    assert payload["execution_enabled"] is False

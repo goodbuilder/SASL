@@ -1,0 +1,16 @@
+digraph work {
+ graph [rankdir=TB,bgcolor="white",pad="0.3",nodesep="0.4",ranksep="0.5"];
+ node [shape=box,style="rounded,filled",fillcolor="#eef5fb",color="#58718b",fontname="Noto Sans CJK KR",fontsize=12,margin="0.15"];
+ edge [fontname="Noto Sans CJK KR",fontsize=10,color="#58718b"];
+ a [label="확정: GPS Yaw 90° + 8배줌",fillcolor="#d5e9fb"];
+ b [label="8배줌 워크북 22개 조사\n16세션 주 분석 / 6개 분리 사유 공개"];
+ c [label="A·B 내부 파라미터군별 분석\n전방 깊이·출력 차이·반대 사례 함께 보고"];
+ d [label="한국어 원고 / 독립 리뷰어 3명"];
+ e [label="예정된 독립 GT로 정확도 가설 검증",fillcolor="#fff0cc"];
+ f [label="우선 권고: 한 편으로 통합\n별도 기여가 있을 때 복수 논문 검토",fillcolor="#dff0df"];
+ g [label="1배줌은 선택적 보조 자료"];
+ h [label="추가 반복 시험은 자동 요구하지 않음\n기존 조건별 반복 확인 → 빠진 조건만 수집"];
+ a -> b -> c -> d -> e -> f;
+ a -> g [style=dashed];
+ b -> h [style=dashed];
+}

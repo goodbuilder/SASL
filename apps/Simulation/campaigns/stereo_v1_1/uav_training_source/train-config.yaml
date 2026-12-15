@@ -1,0 +1,17 @@
+# Future experiment only; no training or performance validation has been run.
+task: detect
+mode: train
+# train_future.py supplies a local, SHA256-receipted official yolov8n.pt.
+epochs: 100
+imgsz: 1280
+batch: 2
+seed: 20261110
+deterministic: true
+workers: 0
+device: 0
+pretrained: true
+single_cls: true
+patience: 20
+cache: false
+plots: true
+save: true

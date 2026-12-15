@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from PyQt5 import QtCore
 from Workstation.workstation_core.gnss_operation import ReadinessConfig
 from Workstation.workstation_core.measurement_attempt import (
@@ -92,6 +92,8 @@ class PairCaptureActions:
     panel__optical_alignment_expected_dy_px: ValueInput
     panel__optical_alignment_mean_focal_px: ValueInput
     _measurement_registry: Callable[..., Any]
+    live_drone_pair_observer: ValueInput = field(default_factory=lambda: ValueInput(lambda default: default))
+    gcs_observer: ValueInput = field(default_factory=lambda: ValueInput(lambda default: default))
 
 
 class PairCaptureService:
@@ -289,6 +291,9 @@ class PairCaptureService:
         self.state._runtime_pair_uses_app_fallback = result.uses_app_fallback
         self.state._detection_pair_metrics = coordinator.metrics()
         try:
+            observer = self.actions.live_drone_pair_observer.get(None)
+            if callable(observer):
+                observer(result)
             self.actions.panel__refresh_distance.get(None)()
             self.actions.panel__refresh_optical_alignment_view.get(None)()
         finally:
@@ -971,4 +976,12 @@ class PairCaptureService:
             captured, geometry_inputs=self.actions.freeze_geometry_inputs(captured)
         )
         self.state._last_frozen_measurement_pair = captured
+        # A cache hit is not a new measurement. Only the live capture pipeline
+        # owns this observer; saved/replayed method outcomes never enter here.
+        observer = self.actions.gcs_observer.get(None)
+        if callable(observer) and not any(
+            obs.timestamp_metadata.get("replay") or obs.timestamp_metadata.get("playback")
+            for obs in (pair.left, pair.right)
+        ):
+            observer(captured)
         return captured

@@ -50,8 +50,10 @@ from Workstation.workstation_core.method_result_evidence import (
     flat_transform_cells,
     source_evidence_rows,
 )
+from Workstation.workstation_core.measurement_kml import publish_measurement_kml
 from Workstation.workstation_core.measurement_report import (
     FRONT_SHEETS, append_trend_chart, rt_id, rt_sources, write_front_sheets,
+    SOLVER_IDENTITY_COLUMNS, solver_cells,
 )
 from Workstation.workstation_core.measurement_artifacts import KST
 
@@ -78,18 +80,21 @@ SECTION_A_COLUMNS: tuple[str, ...] = (
     "method_instance_id",
     "worker_started_monotonic_ns",
     "completed_monotonic_ns",
+    *SOLVER_IDENTITY_COLUMNS,
 )
 SECTION_B_COLUMNS: tuple[str, ...] = (
     "pair_id",
     "L_detection_id", "L_x1", "L_y1", "L_x2", "L_y2", "L_confidence", "L_class_id", "L_class_name",
     "R_detection_id", "R_x1", "R_y1", "R_x2", "R_y2", "R_confidence", "R_class_id", "R_class_name",
+    *SOLVER_IDENTITY_COLUMNS,
 )
 SECTION_C_COLUMNS: tuple[str, ...] = (
     "pair_id",
     "L_u", "L_v", "L_ray_R", "L_ray_D", "L_ray_F",
     "R_u", "R_v", "R_ray_R", "R_ray_D", "R_ray_F",
+    *SOLVER_IDENTITY_COLUMNS,
 )
-SECTION_D_COLUMNS: tuple[str, ...] = ("pair_id", "field", "value", "source", "unit_or_frame")
+SECTION_D_COLUMNS: tuple[str, ...] = ("pair_id", "field", "value", "source", "unit_or_frame", *SOLVER_IDENTITY_COLUMNS)
 SECTION_E_COLUMNS: tuple[str, ...] = (
     "pair_id",
     "ray_gap_m",
@@ -98,6 +103,7 @@ SECTION_E_COLUMNS: tuple[str, ...] = (
     "right_depth_m",
     "triangulation_reason",
     "warnings",
+    *SOLVER_IDENTITY_COLUMNS,
 )
 FLAT_COLUMNS: tuple[str, ...] = (
     "measurement_id", "pair_id", "pair_sequence", "method_id", "Attempted", "Status",
@@ -110,6 +116,7 @@ FLAT_COLUMNS: tuple[str, ...] = (
     "target_latitude_deg", "target_longitude_deg", "target_altitude_ellipsoid_m", "target_altitude_msl_m", *LEVEL_OUTPUT_FIELDS,
     "ray_gap_m", "ray_angle_deg", "left_depth_m", "right_depth_m",
     "time_delta_s", "Reason",
+    *SOLVER_IDENTITY_COLUMNS,
 )
 DETECTION_COLUMNS: tuple[str, ...] = (
     "measurement_id", "pair_id", "pair_sequence", "frame_id", "frame_key", "detection_id",
@@ -145,7 +152,7 @@ OPTICAL_POSE_COLUMNS: tuple[str, ...] = (
     "far_field_du_median_px", "far_field_dv_median_px",
     "gnss_baseline_m", "gnss_baseline_fix_quality", "left_image_sha256", "right_image_sha256",
 )
-EXACT_COLUMNS: tuple[str, ...] = ("measurement_id", "pair_id", "method_id", "field", "value", "value_repr", "value_hex")
+EXACT_COLUMNS: tuple[str, ...] = ("measurement_id", "pair_id", "method_id", "field", "value", "value_repr", "value_hex", *SOLVER_IDENTITY_COLUMNS)
 TELEMETRY_FRONT_COLUMNS: tuple[str, ...] = (
     "measurement_id", "side", "sample_type", "sequence",
     "sample_monotonic_ns", "sample_monotonic_s", "host_receive_monotonic_ns", "host_receive_utc_ns",
@@ -439,6 +446,7 @@ def _section_a_row(snapshot: MeasurementSnapshot, pair_by_id: Mapping[str, Any],
         "Right": derived.get("right_m"),
         "Down": derived.get("down_m"),
         "Range": derived.get("range_m"),
+        **solver_cells(row),
         **{name: derived.get(name) for name in (
             "target_latitude_deg", "target_longitude_deg", "target_altitude_ellipsoid_m", "target_altitude_msl_m", *LEVEL_OUTPUT_FIELDS,
         )},
@@ -449,7 +457,7 @@ def _section_a_row(snapshot: MeasurementSnapshot, pair_by_id: Mapping[str, Any],
 
 def _section_b_row(pair_by_id: Mapping[str, Any], row: MethodResultRow) -> dict[str, object]:
     pair = pair_by_id.get(row.pair_id)
-    cells: dict[str, object] = {"pair_id": row.pair_id}
+    cells: dict[str, object] = {"pair_id": row.pair_id, **solver_cells(row)}
     if pair is None:
         return cells
     cells.update(_pair_snapshot_detection_cells("L", pair.left_detection, pair.left_detection_id))
@@ -459,7 +467,7 @@ def _section_b_row(pair_by_id: Mapping[str, Any], row: MethodResultRow) -> dict[
 
 def _section_c_row(row: MethodResultRow) -> dict[str, object]:
     derived = row.derived or {}
-    cells: dict[str, object] = {"pair_id": row.pair_id}
+    cells: dict[str, object] = {"pair_id": row.pair_id, **solver_cells(row)}
     for prefix, side in (("L", "left"), ("R", "right")):
         uv = derived.get(f"{side}_uv")
         ray = derived.get(f"{side}_ray")
@@ -475,6 +483,7 @@ def _section_e_row(row: MethodResultRow) -> dict[str, object]:
     derived = row.derived or {}
     return {
         "pair_id": row.pair_id,
+        **solver_cells(row),
         "ray_gap_m": derived.get("ray_gap_m"),
         "ray_angle_deg": derived.get("ray_angle_deg"),
         "left_depth_m": derived.get("left_depth_m"),
@@ -514,12 +523,12 @@ def _write_method_sheet(workbook: xlsxwriter.Workbook, formats: Mapping[str, Any
         for row in rows:
             if row.outcome is None:
                 for name, value in sorted((row.evidence or {}).items()):
-                    yield {"pair_id": row.pair_id, "field": f"method.{name}", "value": _compact_json(value) if isinstance(value, (dict, list, tuple)) else value, "source": "method_status", "unit_or_frame": ""}
+                    yield {"pair_id": row.pair_id, **solver_cells(row), "field": f"method.{name}", "value": _compact_json(value) if isinstance(value, (dict, list, tuple)) else value, "source": "method_status", "unit_or_frame": ""}
                 continue
             for field, value, source, unit in source_evidence_rows(row.outcome, row.evidence):
                 if unit in {"ns", "us"} and isinstance(value, int) and not isinstance(value, bool):
                     value = str(value)
-                yield {"pair_id": row.pair_id, "field": field, "value": value, "source": source, "unit_or_frame": unit}
+                yield {"pair_id": row.pair_id, **solver_cells(row), "field": field, "value": value, "source": source, "unit_or_frame": unit}
 
     sheet.table(SECTION_D_COLUMNS, evidence_rows(), freeze=False, autofilter=False)
     sheet.blank()
@@ -840,6 +849,7 @@ def _exact_rows(snapshot: MeasurementSnapshot) -> Iterable[dict[str, object]]:
         for field, value in fields:
             item = emit(result.pair_id, result.method_id, field, value)
             if item is not None:
+                item.update(solver_cells(result))
                 yield item
 
 
@@ -1162,19 +1172,21 @@ def write_measurement_workbook(snapshot: MeasurementSnapshot, path: Path, *, wri
 
 
 class MeasurementWorkbookWriter:
-    """Single background thread that writes coalesced workbook snapshots.
+    """Single background thread for workbook and derived KML snapshots.
 
     Requests never block the caller. While a Measurement is RUNNING the
     workbook is rewritten at most every ``checkpoint_interval_s``; a Stop
     and every outcome arriving after Stop rewrite as soon as the worker is
-    free. Failures are reported into the record and the previous good file
-    is left untouched.
+    free. Workbook failures are reported into the record and the previous
+    good file is left untouched. Companion KML health is recorded separately
+    and cannot fail original workbook storage.
     """
 
-    def __init__(self, *, checkpoint_interval_s: float = 30.0, writer=write_measurement_workbook, source_storage_reader=None) -> None:
+    def __init__(self, *, checkpoint_interval_s: float = 30.0, writer=write_measurement_workbook, source_storage_reader=None, kml_writer=publish_measurement_kml) -> None:
         self._checkpoint_interval_s = max(0.0, float(checkpoint_interval_s))
         self._write = writer
         self._source_storage_reader = source_storage_reader
+        self._write_kml = kml_writer
         self._condition = threading.Condition()
         self._pending: dict[str, tuple[MeasurementRecord, str]] = {}
         self._tracked: dict[str, MeasurementRecord] = {}
@@ -1305,6 +1317,15 @@ class MeasurementWorkbookWriter:
                 self._failure_count += 1
                 self._last_write_monotonic[record.measurement_id] = time.monotonic()
             return False
+        # This is a derived companion, not a prerequisite for original storage.
+        # Use the same immutable snapshot and coalescing worker, including Stop
+        # and late outcomes, without changing the recorded geometry.
+        try:
+            kml_result = self._write_kml(snapshot, path.with_suffix(".kml"))
+        except Exception as exc:
+            kml_result = {"state": "FAILED", "error": f"{type(exc).__name__}: {exc}",
+                          "failure_kind": f"writer:{type(exc).__name__}:{getattr(exc, 'errno', None)}"}
+        record.note_kml_result(kml_result)
         record.note_storage_result(ok=True, utc_ns=write_utc_ns)
         record.note_written_revision(snapshot.revision)
         with self._condition:

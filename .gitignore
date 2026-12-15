@@ -77,6 +77,17 @@ Simulation/recordings/
 apps/Simulation/bags/
 apps/Simulation/recordings/
 apps/Simulation/Recordings/
+# Offline paper-review sensitivity run products. Canonical runners and method
+# contracts live in campaigns/stereo_v1_1; generated result folders are ignored.
+apps/Simulation/outputs/paper_review_resolution/
+apps/Simulation/outputs/paper_review_resolution_20261110/
+# New reviewer-gate campaigns are generated run artifacts, not source files.
+apps/Simulation/outputs/reviewer_gate_runs/
+# Downloaded X500/UAV training source archives, video, motion-capture and previews
+# are large/licensed inputs; regenerate from the Zenodo source via the checked-in loader.
+apps/Simulation/outputs/x500_detector_source/
+__pycache__/
+*.py[cod]
 *.bag
 *.db3
 *.ulg

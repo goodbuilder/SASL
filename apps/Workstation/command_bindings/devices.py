@@ -135,7 +135,7 @@ def register_devices(
         (
             "pixhawk.discover_mavlink_candidates",
             "Find network links",
-            "Read wired NIC, IPv4 and P1/P2 kernel-route choices without changing host networking.",
+            "List wired routes and send a GCS heartbeat to discover Wi-Fi PX4 relays. Active ports are skipped.",
             "device",
             pixhawk_discover_mavlink_candidates,
         ),

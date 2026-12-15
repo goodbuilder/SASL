@@ -1,8 +1,12 @@
 ---
+색상그룹: "연구후보"
+type: research-candidate
+track: "Workstation"
+candidate_role: alternative
 tags:
   - paper-candidate
   - workstation
-  - alternative
+  - graph-overview
 ---
 
 # Workstation 대안 — shared-NIC 통합 연결 지속성

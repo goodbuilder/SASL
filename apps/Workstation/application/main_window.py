@@ -1,5 +1,6 @@
 from __future__ import annotations
 from Workstation.optical_pose.auto_runtime import OpticalAutoSelectionRuntime
+from Workstation.optical_pose.solver_runtime import OpticalSolverBatchRuntime
 from Workstation.command_bindings.camera import register_camera_primary, register_camera
 from Workstation.command_bindings.measurement import register_measurement_primary, register_measurement_alignment
 from Workstation.command_bindings.recording import register_recording_primary
@@ -14,6 +15,9 @@ from Workstation.command_bindings.navigation import register_navigation
 from Workstation.command_bindings.completion import register_completion
 
 import logging
+import hashlib
+import json
+from pathlib import Path
 
 import inspect
 import time
@@ -160,6 +164,13 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
             failed=self._handle_optical_pose_auto_failed,
             retired=self._optical_pose_auto_retired,
         )
+        self._optical_solver_runtime = OpticalSolverBatchRuntime(
+            self, received=self._handle_optical_solver_run,
+            failed=self._handle_optical_solver_failed,
+            retired=self._optical_solver_retired,
+        )
+        self._active_solver_batch_id = ""
+        self._solver_batch_failure = ""
         self._close_after_optical_pose_auto = False
         self._close_requested_monotonic_s: float | None = None
         self._build_commands()
@@ -168,6 +179,7 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
         application = getattr(getattr(self.backend, "panel", None), "application", None)
         if application is not None:
             application.register_optical_auto_runtime(self._optical_auto_runtime)
+            application.register_optical_auto_runtime(self._optical_solver_runtime)
         self.inspector.command_requested.connect(self._handle_inspector_command)
         self._apply_style()
         self._ui_settings = QtCore.QSettings("SASL", "StereoWIRIS Workstation")
@@ -383,6 +395,9 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
         diagnostics_menu.addAction(self.diagnostics_dock.toggleViewAction())
 
     def _build_workspaces(self) -> None:
+        owner_widget = getattr(self.backend, "owner_widget", None)
+        factory = getattr(owner_widget, "_live_drone_calibration_controller", None)
+        self._live_drone_calibration = factory() if callable(factory) else None
         self.overview = OverviewWorkspace(self.backend, self.status_adapter.model)
         self.experiment = ExperimentWorkspace(self.backend)
         self.camera = CameraWorkspace(self.backend, self.status_adapter.model, self.commands.invoke)
@@ -462,6 +477,7 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
             self.backend,
             self._open_advanced_zoom,
             self.commands.invoke,
+            live_drone_controller=self._live_drone_calibration,
         )
         self.advanced = AdvancedWorkspace(
             self.backend,
@@ -585,6 +601,109 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
         self.recording.apply_ulog_snapshot(result)
         self.statusBar().showMessage("ULog imported and hash-verified", 3500)
 
+    def _import_optical_solver_inputs(self) -> None:
+        pane = self.alignment.optical_pose_pane
+        if self._optical_solver_runtime.busy or self._optical_auto_runtime.busy:
+            self.statusBar().showMessage("광학 계산이 끝난 뒤 입력을 가져오세요", 3000)
+            return
+        source, _selected_filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Solver 입력 JSON 가져오기", "", "JSON (*.json);;All files (*)"
+        )
+        if not source:
+            return
+        try:
+            # Engineering admission bound; the read itself is bounded to
+            # avoid a stat/read race. Workers never open imported paths.
+            limit = 16 * 1024 * 1024
+            with Path(source).open("rb") as handle:
+                raw = handle.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("Solver 입력 JSON은 16 MiB 이하이어야 합니다")
+            def reject_nonfinite(value):
+                raise ValueError("Solver 입력 JSON에는 유한한 수만 허용됩니다: " + value)
+            values = json.loads(raw.decode("utf-8-sig"), parse_constant=reject_nonfinite)
+            if not isinstance(values, dict):
+                raise ValueError("Solver 입력 JSON의 최상위 값은 객체여야 합니다")
+            pane.set_solver_input_payload(values, hashlib.sha256(raw).hexdigest(), Path(source).name)
+        except Exception as exc:
+            pane.set_solver_batch_error(str(exc))
+            self.statusBar().showMessage("Solver 입력 가져오기 실패 · " + str(exc), 10000)
+
+    def _start_optical_solver_batch(self, payload: dict[str, object]) -> None:
+        pane = self.alignment.optical_pose_pane
+        if self._optical_solver_runtime.busy or self._optical_auto_runtime.busy:
+            self.statusBar().showMessage("기존 광학 계산이 끝난 뒤 실행하세요", 3000)
+            return
+        job = None
+        try:
+            prepare = getattr(self.backend, "optical_pose_prepare_solver_batch", None)
+            if not callable(prepare):
+                raise RuntimeError("solver batch admission owner is not available")
+            job = prepare(dict(payload))
+            self._active_solver_batch_id = str(job.batch_id)
+            self._solver_batch_failure = ""
+            pane.set_solver_batch_busy(True, str(job.batch_id))
+            pending_records = getattr(job, "pending_records", None)
+            if callable(pending_records):
+                pane.set_solver_run_records(pending_records())
+            self._optical_solver_runtime.start(job)
+        except Exception as exc:
+            message = str(exc)
+            if job is not None:
+                if self._optical_solver_runtime.busy:
+                    self._optical_solver_runtime.cancel()
+                else:
+                    abort = getattr(self.backend, "optical_pose_abort_solver_batch", None)
+                    try:
+                        if not callable(abort):
+                            raise RuntimeError("solver batch abort owner is not available")
+                        snapshot = abort({"batch_id": str(job.batch_id), "reason": message})
+                        if isinstance(snapshot, Mapping):
+                            pane.apply_snapshot(snapshot)
+                    except Exception as abort_error:
+                        message += "; abort failed: " + str(abort_error)
+            pane.set_solver_batch_busy(self._optical_solver_runtime.busy)
+            self._handle_optical_solver_failed(message)
+
+    def _handle_optical_solver_run(self, result: object) -> None:
+        commit = getattr(self.backend, "optical_pose_commit_solver_run", None)
+        if not callable(commit):
+            raise RuntimeError("solver batch commit owner is not available")
+        # Commit is called by a queued relay on this GUI owner thread.
+        snapshot = commit(result)
+        pane = self.alignment.optical_pose_pane
+        if isinstance(snapshot, Mapping):
+            pane.apply_snapshot(snapshot)
+        to_record = getattr(result, "to_record", None)
+        if callable(to_record):
+            pane.set_solver_run_records([to_record()])
+
+    def _handle_optical_solver_failed(self, message: str) -> None:
+        if self._optical_solver_runtime.busy:
+            self._solver_batch_failure = str(message)
+        self.alignment.optical_pose_pane.set_solver_batch_error(message)
+        self.statusBar().showMessage("Solver 계산 오류 · " + str(message), 10000)
+        logging.getLogger(__name__).error("solver batch: %s", message)
+
+    def _optical_solver_retired(self) -> None:
+        # Native computation has actually exited. Terminalize any admitted
+        # runs that could not be committed after an infrastructure failure.
+        if self._solver_batch_failure and self._active_solver_batch_id:
+            abort = getattr(self.backend, "optical_pose_abort_solver_batch", None)
+            try:
+                if not callable(abort):
+                    raise RuntimeError("solver batch abort owner is not available")
+                snapshot = abort({"batch_id": self._active_solver_batch_id, "reason": self._solver_batch_failure, "status": "ABORTED"})
+                if isinstance(snapshot, Mapping):
+                    self.alignment.optical_pose_pane.apply_snapshot(snapshot)
+            except Exception as exc:
+                self._handle_optical_solver_failed(self._solver_batch_failure + "; abort failed: " + str(exc))
+        self._active_solver_batch_id = ""
+        self._solver_batch_failure = ""
+        self.alignment.optical_pose_pane.set_solver_batch_busy(False)
+        if self._close_requested_monotonic_s is not None:
+            QtCore.QTimer.singleShot(0, self.close)
+
     def _start_optical_pose_auto_selection(
         self,
         command_id: str,
@@ -668,6 +787,25 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
         """Route typed OpticalPosePane requests through backend owner facades."""
 
         values = dict(payload) if isinstance(payload, dict) else {}
+        if command_id == "alignment.pose.import_solver_inputs":
+            self._import_optical_solver_inputs()
+            return
+        if command_id == "alignment.pose.cancel_solve_batch":
+            self._optical_solver_runtime.cancel()
+            self.alignment.optical_pose_pane.solverBatchStatus.setText("취소 요청 · 진행 중인 계산의 반환을 기다립니다")
+            return
+        if command_id == "alignment.pose.solve_all":
+            self._start_optical_solver_batch(values)
+            return
+        if self._optical_solver_runtime.busy:
+            self.statusBar().showMessage("Solver 일괄 계산이 끝난 뒤 실행하세요", 3000)
+            return
+        if command_id.startswith("alignment.pose.solve_") and "solver_config_ids" in values:
+            if not values["solver_config_ids"]:
+                self.statusBar().showMessage("계산할 Solver를 하나 이상 선택하세요", 3000)
+                return
+            self._start_optical_solver_batch(values)
+            return
         auto_selection_running = (
             self._optical_auto_runtime.busy
         )
@@ -1458,7 +1596,10 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
             )
             if password_applied is False:
                 raise RuntimeError("NTRIP session password apply was rejected")
-        return self.backend.apply_workstation_system_settings(payload)
+        result = self.backend.apply_workstation_system_settings(payload)
+        if result is not False:
+            self.settings_workspace.gcs_settings_applied()
+        return result
 
     def _settings_save(self) -> object:
         applied = self._settings_apply()
@@ -1726,6 +1867,9 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
         refresh = getattr(current, "refresh", None)
         if callable(refresh):
             refresh(snapshot)
+        comparison = self.alignment.optical_pose_pane.live_reference
+        if current is not self.alignment and comparison.is_expanded and comparison.live_rt_group.isVisible():
+            self.alignment.refresh_rt_comparison()
         if self.diagnostics_dock.isVisible():
             self.diagnostics.refresh(snapshot)
 
@@ -1763,6 +1907,15 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
         if self._closing:
             event.ignore()
+            return
+        self.alignment.optical_pose_pane.live_reference.close_expanded()
+        if self._optical_solver_runtime.busy:
+            if self._close_requested_monotonic_s is None:
+                self._close_requested_monotonic_s = time.monotonic()
+            self._optical_solver_runtime.request_stop()
+            self.statusBar().showMessage("Solver 계산 종료를 기다립니다", 3000)
+            event.ignore()
+            QtCore.QTimer.singleShot(250, self.close)
             return
         if self._optical_auto_runtime.busy:
             now_s = time.monotonic()

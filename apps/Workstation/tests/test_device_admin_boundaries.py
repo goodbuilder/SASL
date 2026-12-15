@@ -397,6 +397,48 @@ def test_parameter_projection_keeps_ack_readback_actual_selection_separate():
     assert refresh.verify_actual_selection is False
 
 
+def test_workstation_mag_apply_uses_visible_priority_payload_not_legacy_widget_registry():
+    from Workstation.standalone_gui import WirisStereoDistancePanel
+
+    started: list[tuple[str, str, dict[str, int]]] = []
+    panel = SimpleNamespace(
+        # The legacy controls are registered under (camera, panel_key), while
+        # the visible workspace sends its own explicit draft payload.
+        px4_mag_priority_spins={("left", "sensor_tab"): {"CAL_MAG2": object()}},
+        _start_pixhawk_parameter_worker=lambda camera, operation, *, priorities: (
+            started.append((camera, operation, priorities)) or True
+        ),
+        apply_manual_mag_priorities_from_panel=lambda *_args: pytest.fail(
+            "explicit workspace payload must not fall back to stale legacy controls"
+        ),
+    )
+
+    accepted = WirisStereoDistancePanel.workstation_apply_px4_mag_priorities(
+        panel, "left", {"CAL_MAG2": 75}
+    )
+
+    assert accepted is True
+    assert started == [("left", "mag_apply", {"CAL_MAG2": 75})]
+
+
+def test_workstation_mag_apply_reports_worker_start_rejection_without_legacy_fallback():
+    from Workstation.standalone_gui import WirisStereoDistancePanel
+
+    fallback_calls: list[str] = []
+    panel = SimpleNamespace(
+        px4_mag_priority_spins={("right", "sensor_tab"): {"CAL_MAG2": object()}},
+        _start_pixhawk_parameter_worker=lambda *_args, **_kwargs: False,
+        apply_manual_mag_priorities_from_panel=lambda camera: fallback_calls.append(camera),
+    )
+
+    accepted = WirisStereoDistancePanel.workstation_apply_px4_mag_priorities(
+        panel, "right", {"CAL_MAG2": 75}
+    )
+
+    assert accepted is False
+    assert fallback_calls == []
+
+
 def test_parameter_legacy_role_fallback_is_finite_and_explicit_camera_wins():
     status = SimpleNamespace(actual_selected_device_id=22, params={}, slots=())
     legacy = {"kind": "mag_refresh", "status": status}

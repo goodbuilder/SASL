@@ -45,11 +45,12 @@ class PixhawkNetworkDiscovery(_DiscoveryCommand):
     p2_peer: str
     p1_endpoint: str
     p2_endpoint: str
+    busy_ports: tuple[int, ...] = ()
     kind = "pixhawk_network"
 
     def build(self, factory):
         return factory(p1_peer=self.p1_peer, p2_peer=self.p2_peer,
-                       p1_endpoint=self.p1_endpoint, p2_endpoint=self.p2_endpoint)
+                       p1_endpoint=self.p1_endpoint, p2_endpoint=self.p2_endpoint, busy_ports=self.busy_ports)
 
 
 @dataclass(frozen=True)

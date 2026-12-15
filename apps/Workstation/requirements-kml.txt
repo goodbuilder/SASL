@@ -1,0 +1,2 @@
+# Optional 3D KML export; installed lazily by operators, never by the runtime.
+pyproj>=3.5,<4

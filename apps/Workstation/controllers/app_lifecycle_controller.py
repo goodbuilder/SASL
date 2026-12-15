@@ -158,7 +158,7 @@ class AppLifecycleController:
             runtime.request_shutdown()
             for runtime in tuple(getattr(application, "evidence_query_runtimes", ()))
         ]
-        for name in ("_optical_pose_controller_owner", "_calibration_workflow_controller_owner"):
+        for name in ("_optical_pose_controller_owner", "_calibration_workflow_controller_owner", "_live_drone_calibration_controller_owner"):
             owner = getattr(self.panel, name, None)
             stop = getattr(owner, "request_shutdown", None)
             if callable(stop):
@@ -480,7 +480,7 @@ class AppLifecycleController:
         calibration_jobs = getattr(calibration, "_checkerboard_jobs", None)
         if calibration_jobs is not None:
             owned.update(calibration_jobs.resource_inventory())
-        for controller_name in ("_calibration_workflow_controller_owner", "_optical_pose_controller_owner", "_gnss_runtime_controller_owner", "_camera_stream_lifecycle_controller_owner"):
+        for controller_name in ("_calibration_workflow_controller_owner", "_optical_pose_controller_owner", "_gnss_runtime_controller_owner", "_camera_stream_lifecycle_controller_owner", "_live_drone_calibration_controller_owner"):
             owner = getattr(self.panel, controller_name, None)
             inventory = getattr(owner, "resource_inventory", None)
             if callable(inventory):

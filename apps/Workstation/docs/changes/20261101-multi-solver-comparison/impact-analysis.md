@@ -1,0 +1,5 @@
+# Ownership and impact
+Method contracts: workstation_core/method_evaluation.py; dispatch lifecycle: method_evaluation_workers.py; recording/read-model: measurement_record.py; planning: measurement/planning.py; storage: session_storage and session_parquet; optical admission/registration: OpticalPoseController and OpticalCandidateRegistry; UI emits intent only.
+New batch owner must operate only on frozen inputs off-thread and deliver candidate registration on GUI thread. One admitted optical batch, bounded execution, cancellation between native calls. No nested process pool per solver. Existing raw acquisition is preserved.
+KEEP current controllers/Qt pattern and JSONL authority. Version new payloads rather than silently changing v1 hashes. Preserve state identity and all legacy consumers before enabling multi-solver runtime.
+architecture_refresh: NOT_REQUESTED; risk HIGH; affected owners optical_pose, measurement planning/workers, storage; suggested command: use $archify to refresh Workstation architecture reader after implementation.

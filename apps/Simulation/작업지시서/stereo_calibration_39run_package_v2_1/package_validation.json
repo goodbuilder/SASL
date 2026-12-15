@@ -1,0 +1,15 @@
+{
+  "status": "PACKAGE_STATIC_PASS",
+  "document_version": "2.1",
+  "package_files_checked": 14,
+  "pdf_pages": 6,
+  "planned_run_slots": 39,
+  "source_files_checked": 22,
+  "changed_live_sources": [],
+  "runtime_ready": false,
+  "campaign_actual_status": "UNVERIFIED",
+  "collected_run_count": null,
+  "authoring_session_flight_execution": false,
+  "analysis_executed": false,
+  "scope": "static document/workbook inspection; no SITL/preflight/flight/readback verification"
+}

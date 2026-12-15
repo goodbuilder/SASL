@@ -1,0 +1,2 @@
+# Approved backend
+Admit frozen inputs on owner thread, execute pure computation in bounded worker, register results on owner thread. All methods accounted for, unsupported input statuses explicit, failures isolated. Combined runs after prerequisites. Cancel prevents unstarted calls; native calls finish before retirement. Save raw evidence/config/run/pose identities, successes and failures. Legacy v1 canonical encoding unchanged.

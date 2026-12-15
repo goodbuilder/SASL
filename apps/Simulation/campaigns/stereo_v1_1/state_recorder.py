@@ -10,6 +10,7 @@ rosbag2 files. This recorder stores no video and never rewrites raw rows.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -18,7 +19,12 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stereo_ground_sim"))
+from campaigns.stereo_v1_1.collection_contract import load_collection_contract, validate_collection_contract
+from campaigns.stereo_v1_1.raw_px4 import (
+    px4_message_types, raw_message_row, snapshot_message_definitions, topic_specs,
+)
 from stereo_ground_sim.coordinate_frames import (
     vehicle_reference_definition,
     vehicle_reference_offset_parent_m,
@@ -58,21 +64,29 @@ class StateRecordWriter:
         "camera": "camera_pose_diagnostics.jsonl",
     }
 
-    def __init__(self, attempt_dir: Path):
+    def __init__(self, attempt_dir: Path, collection_contract: dict | None = None):
         if not attempt_dir.is_dir():
             raise ValueError("attempt directory must already exist")
         self.attempt_dir = attempt_dir
+        self.collection_contract = validate_collection_contract(collection_contract)
+        self.files = dict(self.FILES)
+        self.px4_specs = {(s["device_id"], s["message_name"]): s for s in topic_specs()}
+        self.px4_definitions = None
+        if self.collection_contract is not None:
+            self.files.update({f"px4/{device}/{name}": spec["jsonl_filename"]
+                               for (device, name), spec in self.px4_specs.items()})
         self.handles = {}
         try:
-            for name, filename in self.FILES.items():
+            for name, filename in self.files.items():
                 self.handles[name] = (attempt_dir / filename).open("x", encoding="utf-8")
         except BaseException:
             for handle in self.handles.values():
                 handle.close()
             raise
-        self.counts = {name: 0 for name in self.FILES}
+        self.counts = {name: 0 for name in self.files}
         self.epoch = 0
         self.last_clock_ns = None
+        self.last_clock_receive_monotonic_ns = None
         self.first_gt_stamp_ns = None
         self.last_gt_stamp_ns = None
         self.gt_gap_ge_40ms_count = 0
@@ -88,14 +102,22 @@ class StateRecordWriter:
 
     def record_clock(self, stamp_ns: int, receive_monotonic_ns: int) -> None:
         stamp = int(stamp_ns)
-        if self.last_clock_ns is not None and stamp < self.last_clock_ns:
+        reset = self.last_clock_ns is not None and stamp < self.last_clock_ns
+        if reset:
             self.epoch += 1
+            if self.collection_contract is not None:
+                self.last_gt_stamp_ns = None
         self.last_clock_ns = stamp
+        self.last_clock_receive_monotonic_ns = int(receive_monotonic_ns)
         self._write("clock", {
             "simulation_epoch": self.epoch,
             "simulation_timestamp_ns": stamp,
             "receive_monotonic_ns": int(receive_monotonic_ns),
         })
+        if reset and self.collection_contract and self.collection_contract["schema_version"] == "1.1":
+            # Admission must see a new epoch immediately, not after fifty clocks.
+            self.handles["clock"].flush()
+            os.fsync(self.handles["clock"].fileno())
 
     def record_gt(self, msg, receive_monotonic_ns: int) -> None:
         if msg.header.frame_id != "gazebo_world_enu":
@@ -174,17 +196,65 @@ class StateRecordWriter:
             "quaternion_ned_from_body_wxyz": [_finite_or_none(value) for value in msg.q],
         })
 
+    def record_message_definitions(self, message_types, package_share=None):
+        if self.collection_contract is None:
+            raise ValueError("PX4 definition snapshot requires CollectionContract raw_only")
+        if self.px4_definitions is not None:
+            raise FileExistsError("PX4 definitions have already been recorded")
+        self.px4_definitions = snapshot_message_definitions(self.attempt_dir, message_types, package_share)
+        return self.px4_definitions
+
+    def record_px4_message(self, device_id: str, message_name: str, msg,
+                           receive_monotonic_ns: int) -> None:
+        """Full device-specific payload; legacy target projections remain available."""
+        if self.collection_contract is None or self.px4_definitions is None:
+            raise ValueError("raw PX4 recording requires an explicit contract and definition snapshot")
+        spec = self.px4_specs[(device_id, message_name)]
+        definition = self.px4_definitions["messages"][spec["message_class"]]
+        row = raw_message_row(
+            msg, spec, receive_monotonic_ns=int(receive_monotonic_ns),
+            receive_time_domain="host_monotonic_ns",
+            latest_clock_timestamp_ns=self.last_clock_ns,
+            latest_clock_receive_monotonic_ns=self.last_clock_receive_monotonic_ns,
+            simulation_epoch=self.epoch if self.last_clock_ns is not None else None,
+            definition_sha256=definition["schema_sha256"],
+        )
+        if set(row["message_fields"]) != set(definition["fields"]):
+            raise ValueError("PX4 message fields differ from the recorded definition")
+        self._write(f"px4/{device_id}/{message_name}", row)
+        if device_id == "target" and message_name == "vehicle_local_position":
+            self.record_px4_local(msg, receive_monotonic_ns)
+        elif device_id == "target" and message_name == "vehicle_attitude":
+            self.record_px4_attitude(msg, receive_monotonic_ns)
+
+    def ready(self) -> bool:
+        if self.collection_contract and self.collection_contract["schema_version"] == "1.1":
+            if set(self.camera_payloads) != {"left", "right"}:
+                return False
+        if not (self.counts["clock"] and self.counts["gt"] and self.counts["px4_local"]):
+            return False
+        return self.collection_contract is None or all(
+            self.counts[f"px4/{device}/{name}"] for device, name in self.px4_specs)
+
     def record_camera(self, side: str, payload: str, receive_monotonic_ns: int) -> None:
         if side not in ("left", "right"):
             raise ValueError("camera side must be left or right")
         parsed = json.loads(payload)
         self.camera_payloads[side] = parsed
-        self._write("camera", {
+        row = {
             "simulation_epoch": self.epoch,
             "camera_id": side,
             "receive_monotonic_ns": int(receive_monotonic_ns),
             "payload": parsed,
-        })
+        }
+        if self.collection_contract is not None:
+            row.update(position_frame="gazebo_world_enu", orientation_parent_frame="gazebo_world_enu",
+                       orientation_child_frame="gazebo_camera_link_flu", quaternion_order="xyzw")
+        self._write("camera", row)
+        if self.collection_contract and self.collection_contract["schema_version"] == "1.1":
+            # Admission runs before close(); static diagnostics may publish only once.
+            self.handles["camera"].flush()
+            os.fsync(self.handles["camera"].fileno())
 
     def close(self) -> dict:
         for handle in self.handles.values():
@@ -195,6 +265,8 @@ class StateRecordWriter:
             None if self.first_gt_stamp_ns is None or self.last_gt_stamp_ns is None
             else self.last_gt_stamp_ns - self.first_gt_stamp_ns
         )
+        if self.collection_contract is not None and self.epoch:
+            duration_ns = None  # Durations/rates must not span independent simulation epochs.
         gt_hz = (
             (self.counts["gt"] - 1) * 1e9 / duration_ns
             if duration_ns and self.counts["gt"] > 1 else None
@@ -204,6 +276,9 @@ class StateRecordWriter:
             "source": "gazebo_camera_pose_diagnostics",
             "camera_payloads": self.camera_payloads,
         }
+        if self.collection_contract is not None:
+            camera_truth.update(position_frame="gazebo_world_enu", orientation_parent_frame="gazebo_world_enu",
+                                orientation_child_frame="gazebo_camera_link_flu", quaternion_order="xyzw")
         (self.attempt_dir / "camera_truth.json").write_text(
             json.dumps(camera_truth, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
             encoding="utf-8",
@@ -211,6 +286,9 @@ class StateRecordWriter:
         required = (self.counts["clock"] > 0 and self.counts["gt"] > 0
                     and self.counts["px4_local"] > 0 and self.counts["px4_attitude"] > 0
                     and set(self.camera_payloads) == {"left", "right"})
+        if self.collection_contract is not None:
+            required = required and self.px4_definitions is not None and all(
+                self.counts[f"px4/{device}/{name}"] > 0 for device, name in self.px4_specs)
         status = "STATE_CAPTURE_COMPLETE" if required and self.failure_reason is None else "STATE_CAPTURE_FAILED"
         result = {
             "schema_version": "stereo_v1_1_state_capture_v1",
@@ -223,6 +301,17 @@ class StateRecordWriter:
             "gt_gap_ge_40ms_count": self.gt_gap_ge_40ms_count,
             "max_gt_gap_ns": self.max_gt_gap_ns,
         }
+        if self.collection_contract is not None:
+            manifest_path = self.attempt_dir / "px4_message_definitions" / "manifest.json"
+            result.update(
+                collection_contract=self.collection_contract,
+                required_px4_topics=[s["topic"] for s in self.px4_specs.values()],
+                message_definitions=(
+                    {"path": "px4_message_definitions/manifest.json",
+                     "sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest()}
+                    if manifest_path.is_file() else None),
+                timestamp_mapping_policy="native PX4 clocks retained; latest /clock is reception context only",
+            )
         with (self.attempt_dir / "state_capture_summary.json").open("x", encoding="utf-8") as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2, allow_nan=False)
             handle.write("\n")
@@ -235,12 +324,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempt-dir", type=Path, required=True)
     parser.add_argument("--duration-s", type=float)
+    parser.add_argument("--collection-contract-json", type=Path)
     args = parser.parse_args()
     if args.duration_s is not None and args.duration_s < 5:
         parser.error("short capture duration must be at least 5 seconds")
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
-    writer = StateRecordWriter(args.attempt_dir)
+    writer = StateRecordWriter(args.attempt_dir, load_collection_contract(args.collection_contract_json))
     node = None
     rclpy = None
     try:
@@ -252,6 +342,11 @@ def main() -> int:
         from rclpy.signals import SignalHandlerOptions
         from rosgraph_msgs.msg import Clock
         from std_msgs.msg import String
+
+        message_types = None
+        if writer.collection_contract is not None:
+            message_types = px4_message_types()
+            writer.record_message_definitions(message_types)
 
         # This process owns SIGINT/SIGTERM via _stop. Keep the ROS context
         # alive until spin stops and callbacks drain; rclpy default handlers
@@ -272,10 +367,17 @@ def main() -> int:
             int(msg.clock.sec) * 1_000_000_000 + int(msg.clock.nanosec), time.monotonic_ns())), qos)
         node.create_subscription(PoseStamped, "/simulation/ground_truth/vehicle_reference_link",
                                  lambda msg: guarded(lambda: writer.record_gt(msg, time.monotonic_ns())), qos)
-        node.create_subscription(VehicleLocalPosition, "/fmu/out/vehicle_local_position_v1",
-                                 lambda msg: guarded(lambda: writer.record_px4_local(msg, time.monotonic_ns())), qos)
-        node.create_subscription(VehicleAttitude, "/fmu/out/vehicle_attitude",
-                                 lambda msg: guarded(lambda: writer.record_px4_attitude(msg, time.monotonic_ns())), qos)
+        if writer.collection_contract is None:
+            node.create_subscription(VehicleLocalPosition, "/fmu/out/vehicle_local_position_v1",
+                                     lambda msg: guarded(lambda: writer.record_px4_local(msg, time.monotonic_ns())), qos)
+            node.create_subscription(VehicleAttitude, "/fmu/out/vehicle_attitude",
+                                     lambda msg: guarded(lambda: writer.record_px4_attitude(msg, time.monotonic_ns())), qos)
+        else:
+            for spec in writer.px4_specs.values():
+                node.create_subscription(
+                    message_types[spec["message_class"]], spec["topic"],
+                    lambda msg, s=spec: guarded(lambda: writer.record_px4_message(
+                        s["device_id"], s["message_name"], msg, time.monotonic_ns())), qos)
         for side in ("left", "right"):
             node.create_subscription(String, f"/simulation/camera_pose_diagnostics/{side}",
                                      lambda msg, eye=side: guarded(lambda: writer.record_camera(eye, msg.data, time.monotonic_ns())), qos)
@@ -283,7 +385,10 @@ def main() -> int:
         ready_announced = False
         while not STOP and (args.duration_s is None or time.monotonic() - started < args.duration_s):
             rclpy.spin_once(node, timeout_sec=0.1)
-            if not ready_announced and writer.counts["clock"] and writer.counts["gt"] and writer.counts["px4_local"]:
+            if not ready_announced and writer.ready():
+                if writer.collection_contract and writer.collection_contract["schema_version"] == "1.1":
+                    writer.handles["clock"].flush()
+                    os.fsync(writer.handles["clock"].fileno())
                 print("STATE_READY", flush=True)
                 ready_announced = True
     except BaseException as exc:

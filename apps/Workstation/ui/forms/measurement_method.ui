@@ -20,7 +20,17 @@
      </property>
     </widget>
    </item>
-   <item row="1" column="0" rowspan="1" colspan="2">
+   <item row="1" column="0">
+    <widget class="QLabel" name="solverLabel">
+     <property name="text"><string>Representative solver</string></property>
+    </widget>
+   </item>
+   <item row="1" column="1">
+    <widget class="QComboBox" name="measurementSolverCombo">
+     <property name="toolTip"><string>대표 측정 결과의 solver와 설정을 선택합니다. 준비되지 않은 설정은 차단 사유만 표시합니다.</string></property>
+    </widget>
+   </item>
+   <item row="2" column="0" rowspan="1" colspan="2">
     <widget class="QLabel" name="methodStatus">
      <property name="text">
       <string>준비된 측정 방식 확인 중</string>
@@ -30,21 +40,21 @@
      </property>
     </widget>
    </item>
-   <item row="2" column="0">
+   <item row="3" column="0">
     <widget class="QLabel" name="fillLabel">
      <property name="text">
       <string>DOF fill for</string>
      </property>
     </widget>
    </item>
-   <item row="2" column="1">
+   <item row="3" column="1">
     <widget class="QComboBox" name="measurementFillMethodCombo">
      <property name="toolTip">
       <string>방식이 직접 제공하는 축은 OWN으로 잠깁니다. 미관측 회전축은 PX4, 미관측 이동축은 GNSS 토글로 이 Measurement에서만 채웁니다.</string>
      </property>
     </widget>
    </item>
-   <item row="3" column="0" rowspan="1" colspan="2">
+   <item row="4" column="0" rowspan="1" colspan="2">
     <widget class="QWidget" name="fillWidget">
      <layout class="QGridLayout" name="fillLayout">
       <item row="0" column="1">
@@ -238,7 +248,7 @@
      </layout>
     </widget>
    </item>
-   <item row="4" column="0" rowspan="1" colspan="2">
+   <item row="5" column="0" rowspan="1" colspan="2">
     <widget class="QLabel" name="fillStatus">
      <property name="text">
       <string>Pre 증거로 Measurement 초안이 준비된 경우 측정 시작 전에 fill source를 조정할 수 있습니다.</string>

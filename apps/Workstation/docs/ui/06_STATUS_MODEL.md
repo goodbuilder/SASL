@@ -387,3 +387,25 @@ status and age/clock evidence must confirm it.
 Search state is independent: IDLE/SEARCHING/CANCELLING/FOUND/EMPTY/PARTIAL/CANCELLED/FAILED. Device presence without a heartbeat is NO HEARTBEAT; unsupported zero IDs are not verified. Candidate observation is distinct from a connected target.
 
 The existing Target controller phase/stream_state remain authoritative for connection. Async Stop has a separate STOPPING operation. HEARTBEAT/GPS_RAW_INT/GPS2_RAW/ATTITUDE use host-monotonic receive age: UNKNOWN without evidence, STALE after3s, otherwise VALID/INVALID according to the packet fields and GPS fix. RTK_FIXED/RTK_FLOAT describe the reported fix alongside age. No target status is promoted to calibration truth or a new Measurement admission gate.
+
+
+## Relative-pose comparison rows
+
+`R,t · 전체 비교` is a local derived read model, not additional global device state.
+Source LIVE uses the existing independent P1/P2 reference calculations and their
+LIVE/WARNING/STALE/WAITING states. FROZEN denotes a stored raw candidate, including
+any unobserved prior DOFs; PROFILE denotes a loaded stereo resource. These sources
+never become LIVE merely because the screen polls them. The current K,D compatibility
+field is tri-state (true/false/unknown), not a broad Apply/measurement admission decision.
+
+Catalog configurations without runs are NOT_COMPUTED. Latest admitted PENDING and
+terminal failure/cancel rows have no synthetic R or t. If a newer run fails, an older
+success remains in candidate history rather than masquerading as that run. Profiles
+with equal numeric R,t but different solver/K,D provenance keep distinct row identities.
+Only repeated aliases of the same resource are deduplicated. Source-query ERROR can
+retain a previously validated transform; an uncomputed/failed run cannot acquire one.
+
+Age bases remain explicit: oldest-input monotonic for live, pose-created UTC for frozen,
+batch-admitted UTC for pending/failed execution records, unknown for undated profiles.
+The compact right-relative-to-left virtual-FRD Euler summary may be singular while the
+full left-to-right RDF R,t remains valid. Details explain that display limitation.

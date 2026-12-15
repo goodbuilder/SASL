@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_IDS, PIXHAWK_RTK_LIVE
 from . import manifest as _storage_manifest
+from . import schema as _storage_schema
 
 
 _LEGACY_REVIEW_METHOD_SCHEMAS = frozenset(
@@ -200,6 +201,22 @@ def _measurement_review_mapping(
                 if outcome.method_id != method_id:
                     raise ValueError("method result stream contains the wrong method")
             method_results[method_id] = method_rows
+        solver_evidence = {}
+        has_solver_contract = manifest.get("schema") == _storage_schema.SOLVER_MEASUREMENT_STORAGE_SCHEMA
+        for key, (role, _path, identity) in _storage_schema.SOLVER_EVIDENCE_STREAMS.items():
+            if not has_solver_contract and key not in declared_details:
+                continue
+            # Exhaust the verified stream before exposing it to callers.  In
+            # v5 all five evidence roles are required, including empty ones.
+            evidence_rows = row_factory()
+            seen = set()
+            for evidence_row in iter_measurement_stream(measurement_root, role):
+                value = evidence_row.get(identity)
+                if not isinstance(value, str) or not value.strip() or value in seen:
+                    raise ValueError(f"invalid or duplicate solver evidence {identity}")
+                seen.add(value)
+                evidence_rows.append(evidence_row)
+            solver_evidence[key] = evidence_rows
         context_payload = json.loads(context_path.read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise OSError(
@@ -221,7 +238,10 @@ def _measurement_review_mapping(
         "pixhawk_timeline.parquet": "pixhawk_timeline",
         "gnss_base_timeline.parquet": "gnss_base_timeline",
         "geometry_comparison.parquet": "geometry_comparison",
+        "solver_results.parquet": "solver_results",
     }
+    if has_solver_contract and not (data / "solver_results.parquet").is_file():
+        raise OSError("v5 measurement is missing solver_results.parquet")
     for path in sorted(data.glob("*.parquet")):
         artifact_key = artifact_keys.get(path.name)
         if artifact_key is None:
@@ -245,6 +265,20 @@ def _measurement_review_mapping(
             raise OSError(
                 f"{path.name} disagrees with measurement manifest: {', '.join(mismatched)}"
             )
+        if artifact_key == "solver_results":
+            source = declared_details.get("solver_runs")
+            if not isinstance(source, Mapping):
+                raise OSError("solver_results manifest has no canonical solver_runs source")
+            expected_descriptor = verified.to_mapping(relative_to=measurement_root)
+            method_sources = [
+                declared_details[f"method_result_{method_id}"]
+                for method_id in MEASUREMENT_METHOD_IDS
+                if isinstance(declared_details.get(f"method_result_{method_id}"), Mapping)
+                and declared_details[f"method_result_{method_id}"].get("row_count")
+            ]
+            expected_descriptor["derived_from"] = [dict(source), *(dict(item) for item in method_sources)]
+            if dict(declared) != expected_descriptor:
+                raise OSError("solver_results.parquet descriptor disagrees with its canonical source")
         relative = path.relative_to(measurement_root).as_posix()
         artifact_row: dict[str, object] = {
             "role": path.stem,
@@ -386,6 +420,7 @@ def _measurement_review_mapping(
         "warnings": warning_rows,
         "artifacts": artifacts,
         "method_results": method_results,
+        **({"solver_evidence": solver_evidence} if solver_evidence else {}),
     }
 
 
@@ -436,6 +471,11 @@ def _rebuild_indexed_session_review(session_root, session_id, row_factory):
             for name in ("results", "quality", "warnings"):
                 review[name] = ReplayableReviewRows(review[name])
             review["method_results"] = {method_id: ReplayableReviewRows(rows) for method_id, rows in review["method_results"].items()}
+            if "solver_evidence" in review:
+                review["solver_evidence"] = {
+                    key: ReplayableReviewRows(rows)
+                    for key, rows in review["solver_evidence"].items()
+                }
             measurements.append(review)
     included = {str(row.get("measurement_id") or "") for row in measurements}
     missing = sorted(required_measurements - included)

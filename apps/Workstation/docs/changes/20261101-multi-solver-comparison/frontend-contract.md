@@ -1,0 +1,2 @@
+# Approved frontend
+All-solvers batch controls above optical Method tabs; per-method selection/settings/all controls adjacent existing Solve. Preserve candidate Apply/Revert. Separate failures from valid pose candidates. Stable table identity method+solver config+run; no focus/scroll reset on updates. Measurement representative Method+Solver, compare all on same pair, existing save stores all rows.

@@ -18,6 +18,7 @@ import time
 
 from PyQt5 import QtCore
 
+from Workstation.workstation_core.wifi_relay import discover_wifi_relays
 from Workstation.workstation_core.network import (
     DEFAULT_HOST_ADDRESS,
     NetworkRoleInterfaceRequest,
@@ -356,7 +357,7 @@ class PixhawkHostIpDiscoveryWorker(QtCore.QObject):
 
 
 class PixhawkNetworkDiscoveryWorker(QtCore.QObject):
-    """Read wired NIC/address/route candidates without mutating host networking."""
+    """Inventory wired NICs and identify Wi-Fi PX4 relay replies off the GUI thread."""
 
     discovered = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
@@ -369,8 +370,10 @@ class PixhawkNetworkDiscoveryWorker(QtCore.QObject):
         p2_peer: str,
         p1_endpoint: str,
         p2_endpoint: str,
+        busy_ports: tuple[int, ...] = (),
     ) -> None:
         super().__init__()
+        self.busy_ports = busy_ports
         self.p1_peer = str(p1_peer)
         self.p2_peer = str(p2_peer)
         self.p1_endpoint = str(p1_endpoint)
@@ -388,7 +391,14 @@ class PixhawkNetworkDiscoveryWorker(QtCore.QObject):
         except Exception as exc:
             self.failed.emit(str(exc))
         else:
-            self.discovered.emit(tuple(candidate.to_mapping() for candidate in candidates))
+            rows = [candidate.to_mapping() for candidate in candidates]
+            try:
+                rows.extend(discover_wifi_relays(
+                    (self.p1_peer, self.p2_peer), (self.p1_endpoint, self.p2_endpoint), self.busy_ports
+                ))
+            except Exception as exc:
+                rows.append(dict(kind="WIFI", status=f"Wi-Fi discovery failed: {exc}", value="--"))
+            self.discovered.emit(tuple(rows))
         finally:
             self.finished.emit()
 

@@ -1,0 +1,76 @@
+{
+  "campaign_converter": {
+    "implemented": true,
+    "optimizer_run": false,
+    "producer_core_api_changed": false,
+    "real_campaign_admitted": false,
+    "v0_metrics_read": false
+  },
+  "class_contract": {
+    "adapter_required_model_names": {
+      "0": "UAV"
+    },
+    "cross_package_synthetic_smoke": "PASS",
+    "dataset_provenance_class_names": [
+      "UAV"
+    ],
+    "dataset_yaml_class_0": "UAV",
+    "trained_model_names_verified": false
+  },
+  "coordinate_contract": "original optical [u,v] pixels: right/down; camera side identity preserved",
+  "ground_truth_used_for_inference": false,
+  "python_version": "3.10.12",
+  "real_model_inference_run": false,
+  "remaining": [
+    "replacement trained weights and training receipt",
+    "exact runtime validation",
+    "real39 detector replay and campaign admission",
+    "authorized future full calibration and separate V0 evaluation"
+  ],
+  "results": [
+    {
+      "command": "python3 -m unittest discover -s apps/Simulation/campaigns/stereo_v1_1 -p test_new_detector_replay.py -v",
+      "status": "PASS",
+      "tests_passed": 12
+    },
+    {
+      "command": "python3 -m pytest -q apps/Simulation/tests/test_stereo_v1_1_postprocess_detections.py",
+      "status": "PASS",
+      "tests_passed": 4
+    },
+    {
+      "check": "portable.repository_violations(root, paths=explicit_three_new_source_doc_files)",
+      "status": "PASS",
+      "violations": 0
+    },
+    {
+      "command": "python3 tools/check_portable_paths.py",
+      "reason": "Git inventory exits 128 because checkout Git worktree directory is unavailable",
+      "status": "BLOCKED"
+    },
+    {
+      "command": "git status --short",
+      "reason": "checkout Git worktree directory is unavailable",
+      "status": "BLOCKED"
+    },
+    {
+      "actual_existing_analyzer_consumer_exercised": true,
+      "command": "python3 -m unittest discover -s apps/Simulation/campaigns/stereo_v1_1 -p test_admit_new_detector_raw39.py -v",
+      "status": "PASS",
+      "synthetic_slots_per_test": 39,
+      "tests_passed": 4
+    }
+  ],
+  "schema_version": "new_detector_replay_contract_smoke_v1",
+  "scope": "synthetic contract tests and existing producer fake-model single-frame smoke only",
+  "simulation_run": false,
+  "source_sha256": {
+    "NEW_DETECTOR_REPLAY.md": "4baf437286debae036f552ce84c122446e72e493cf01a8457832a27730707bb8",
+    "admit_new_detector_raw39.py": "96a35c96886d7c13f0112286f00eaf366574e9cd7d612effd95a3e173b26efa9",
+    "new_detector_replay.py": "58ee3ae481a2cdf5980db2eae24881ecada8c3e739d3b73a9c7f23f8c6e07ce2",
+    "test_admit_new_detector_raw39.py": "b9ae9dc92f667f9c17afe3cce5612cf0f09ec5e2dc01de746a5afd4f5e481336",
+    "test_new_detector_replay.py": "7a9b3485e2073167c82e0436e1e77a8225c86402108821c038a34a29fd7aabd7",
+    "uav_training_source/source.py": "3b7ddcc8a71fb287cdeb46d2d2f6d88d9765ca397adb8c30efa9f7a3026b037c",
+    "uav_training_source/train_future.py": "c40790ef34757b4f19d4cce02356f342cc03ce06b5a39c1348efaa788519c686"
+  }
+}

@@ -11,7 +11,7 @@ import json
 import math
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from Workstation.workstation_core.attitude_geometry import (
     relative_attitude,
@@ -34,6 +34,7 @@ from Workstation.workstation_core.measurement_methods import (
     CLOUD_GNSS,
     COMBINED_HYBRID,
     DRONE_RTK_MULTIVIEW,
+    DRONE_GNSS_CALIBRATED,
     DRONE_RTK_ROTATION_HYBRID,
     HORIZON_HYBRID,
     MOUNTAIN_GNSS,
@@ -92,6 +93,7 @@ from typing import Any, Callable
 from Workstation.measurement import limits
 from Workstation.measurement.ports import ValueInput
 from Workstation.measurement.optical_inputs import OpticalMeasurementInputs
+from Workstation.measurement.drone_gnss import selected_profile, profile_intrinsics, pose_evidence, applicability, detection_evidence
 from Workstation.measurement.frozen_inputs import (
     FrozenGeometryInputs,
     FrozenMethodGeometry,
@@ -143,6 +145,7 @@ class GeometryInputs:
     _selected_rover_gps_state: ValueInput
     _fmt_record_float: ValueInput
     workstation_optical_pose_candidate_poses: ValueInput
+    drone_gnss_calibration_profile: ValueInput = field(default_factory=lambda: ValueInput(lambda default: default))
 
 
 @dataclass(frozen=True)
@@ -317,6 +320,17 @@ class GeometryInputAdapter:
         right_gps: GpsSnapshot | None = None,
         pose_evidence_out: dict[str, object] | None = None,
     ) -> StereoIntrinsicsResult | None:
+        if status.method_id == DRONE_GNSS_CALIBRATED:
+            profile = selected_profile(
+                frozen_declared=bool(read(self.methods_state._measurement_frozen_comparison_inputs_declared, False)),
+                frozen_inputs=read(self.methods_state._measurement_frozen_comparison_inputs, {}),
+                live_reader=lambda: self.inputs.drone_gnss_calibration_profile.get(None),
+            )
+            if profile is None or status.profile_id != profile["profile_id"] or status.geometry_sha256 != profile["profile_sha256"]:
+                raise ValueError("Drone GNSS calibration instance changed before pair capture")
+            if pose_evidence_out is not None:
+                pose_evidence_out.update(pose_evidence(profile))
+            return profile_intrinsics(profile)
         owner = self.inputs.optical
         if bool(
             read(
@@ -345,9 +359,14 @@ class GeometryInputAdapter:
             elif current is None:
                 return None
             intrinsics_only = without_stereo_extrinsics(current)
-        if status.method_id in {PIXHAWK_RTK_LIVE, PIXHAWK_RP_GPS_BASELINE_YAW}:
+        if status.method_id in {PIXHAWK_RTK_LIVE, PIXHAWK_RP_GPS_BASELINE_YAW} and not status.candidate_id:
             return intrinsics_only
-        if status.method_id == CHECKERBOARD_STEREO:
+        if status.profile_id and not status.candidate_id:
+            loaded_optical = self.inputs.optical_pose_extrinsics_profile.get(None)
+            if (loaded_optical is not None
+                    and str(getattr(loaded_optical, "profile_id", "")) == status.profile_id):
+                return compose_stereo_calibration(intrinsics_only, loaded_optical)
+        if status.method_id == CHECKERBOARD_STEREO and not status.candidate_id:
             frozen_objects = read(
                 self.methods_state._pending_measurement_frozen_comparison_objects, {}
             )
@@ -379,6 +398,9 @@ class GeometryInputAdapter:
         if not isinstance(priors, tuple) or len(priors) != 2:
             return None
         full_candidate_methods = {
+            PIXHAWK_RTK_LIVE,
+            PIXHAWK_RP_GPS_BASELINE_YAW,
+            CHECKERBOARD_STEREO,
             MOUNTAIN_GNSS,
             DRONE_RTK_MULTIVIEW,
             TERRAIN_PNP,
@@ -469,6 +491,18 @@ class GeometryInputAdapter:
         if pose_evidence_out is not None:
             from Workstation.optical_pose.geometry_values import _pose_mapping
 
+            provenance = {
+                MOUNTAIN_GNSS: ("capture_local_ned_reference", "assumed_reference", "derived_from_reference_and_images", "capture_gnss"),
+                CLOUD_GNSS: ("prior_reference_with_pair_gnss_baseline", "reference_and_image_rotation", "reference_and_image_rotation", "pair_gnss"),
+                HORIZON_HYBRID: ("prior_reference_with_pair_gnss_baseline", "horizon_rotation_with_sensor_fill", "horizon_rotation_with_sensor_fill", "pair_gnss"),
+                DRONE_RTK_ROTATION_HYBRID: ("prior_reference_with_pair_gnss_baseline", "drone_target_rotation_with_sensor_fill", "drone_target_rotation_with_sensor_fill", "pair_gnss"),
+                DRONE_RTK_MULTIVIEW: ("declared_drone_observation_local_ned", "estimated_camera_pose", "estimated_camera_pose", "drone_target_ray_pose_estimate"),
+                TERRAIN_PNP: ("declared_object_points_local_ned", "estimated_camera_pose", "estimated_camera_pose", "terrain_pnp_pose_estimate"),
+                CHECKERBOARD_STEREO: ("explicit_left_camera_prior_local_ned", "reference_prior_anchor", "derived_from_board_stereo_relative_pose", "checkerboard_relative_pose"),
+                COMBINED_HYBRID: ("shared_explicit_candidate_prior_local_ned", "selected_or_fused_candidate_components", "selected_or_fused_candidate_components", "selected_or_fused_candidate_components"),
+                PIXHAWK_RTK_LIVE: ("declared_sensor_window_local_ned", "camera_pose_window_estimate", "camera_pose_window_estimate", "camera_pose_window_baseline"),
+                PIXHAWK_RP_GPS_BASELINE_YAW: ("declared_sensor_window_local_ned", "camera_pose_window_yaw90_estimate", "camera_pose_window_yaw90_estimate", "camera_pose_window_baseline"),
+            }[status.method_id]
             pose_evidence_out.update(
                 {
                     "schema": "measurement-optical-pose-evidence-v1",
@@ -478,16 +512,16 @@ class GeometryInputAdapter:
                         if candidate.reference_evidence_json
                         else None
                     ),
-                    "target_origin_model": "P1_GNSS_as_left_optical_center",
-                    "left_role": "assumed_reference",
-                    "right_role": "derived_from_reference_and_images",
+                    "target_origin_model": provenance[0],
+                    "left_role": provenance[1],
+                    "right_role": provenance[2],
+                    "component_sources": dict(status.component_sources),
+                    "solver_id": getattr(status, "solver_id", ""),
+                    "solver_config_id": getattr(status, "solver_config_id", ""),
+                    "pose_solution_id": getattr(status, "pose_solution_id", ""),
                     "left_pose": _pose_mapping(poses[0]),
                     "right_pose": _pose_mapping(poses[1]),
-                    "translation_source": (
-                        "pair_gnss"
-                        if status.method_id == CLOUD_GNSS
-                        else "capture_gnss"
-                    ),
+                    "translation_source": provenance[3],
                     "R_right_from_left_rdf": [
                         list(row) for row in stereo.rotation_right_from_left_rdf
                     ],
@@ -503,7 +537,7 @@ class GeometryInputAdapter:
             ],
             translation_left_to_right_m=list(stereo.translation_right_from_left_rdf_m),
             reprojection_error_px=float(
-                candidate_quality.get("reprojection_error_px", 0.0)
+                candidate_quality.get("reprojection_error_px", candidate_quality.get("reprojection_rmse_px", 0.0))
             ),
             pair_count=len(candidate.source_observation_ids),
         )
@@ -912,6 +946,19 @@ class GeometryInputAdapter:
                             or f"memory:active-calibration:zoom-{active_zoom:02d}"
                         )
                     )
+                    if status.method_id == DRONE_GNSS_CALIBRATED:
+                        calibrated = selected_profile(
+                            frozen_declared=frozen_kd,
+                            frozen_inputs=read(self.methods_state._measurement_frozen_comparison_inputs, {}),
+                            live_reader=lambda: self.inputs.drone_gnss_calibration_profile.get(None),
+                        )
+                        if calibrated is None:
+                            raise ValueError("Drone GNSS calibration profile unavailable at pair capture")
+                        own_reasons, _own_warnings = applicability(calibrated,
+                            detection_evidence(frozen.get("left_detection"), frozen.get("right_detection")))
+                        if own_reasons:
+                            raise ValueError("; ".join(own_reasons))
+                        profile_path = f"profile:drone-gnss:{calibrated['profile_sha256']}"
                     intrinsics = (
                         None
                         if result is None
@@ -921,17 +968,19 @@ class GeometryInputAdapter:
                             selected_profile_path=profile_path,
                             selected_extrinsics_profile_path=status.instance_id,
                             intrinsics_source_zoom_level=(
-                                intrinsics_zoom
+                                (calibrated["cameras"]["left"].get("zoom_index")
+                                 if status.method_id == DRONE_GNSS_CALIBRATED else intrinsics_zoom)
                                 if operating is None
                                 else operating.left.source_zoom_index
                             ),
-                            extrinsics_source_zoom_level=extrinsics_zoom,
+                            extrinsics_source_zoom_level=(calibrated["cameras"]["left"].get("zoom_index")
+                                                          if status.method_id == DRONE_GNSS_CALIBRATED else extrinsics_zoom),
                             selection_mode=f"measurement_method/{status.method_id}",
                         )
                     )
                     yaw = None
                     yaw_ages: tuple[float | None, float | None] = (None, None)
-                    if status.method_id == PIXHAWK_RP_GPS_BASELINE_YAW:
+                    if status.method_id == PIXHAWK_RP_GPS_BASELINE_YAW and not status.candidate_id:
                         left_gps, right_gps = frozen.get("left_gps"), frozen.get(
                             "right_gps"
                         )
@@ -1433,7 +1482,8 @@ class GeometryInputAdapter:
                 "reasons": applicability_reasons,
             }
             add_row(
-                f"PnP candidate: {candidate_row['method']}",
+                f"Pose candidate: {candidate_row['method']}" + (
+                    f" / {candidate_row['solver_id']}" if candidate_row.get("solver_id") else ""),
                 attempt,
                 provenance_note=note,
                 unavailable_status=(
@@ -1443,6 +1493,9 @@ class GeometryInputAdapter:
                 ),
                 metadata={
                     "source_state": "candidate_unapplied",
+                    **{key: candidate_row[key] for key in (
+                        "solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "batch_id"
+                    ) if candidate_row.get(key)},
                     "candidate_profile_id": str(
                         candidate_row.get("candidate_id") or ""
                     ),

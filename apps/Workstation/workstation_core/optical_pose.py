@@ -211,16 +211,55 @@ def rotation_ned_from_virtual_frd_rpy_deg(
     return _matmul(_matmul(_rotation_z(yaw), _rotation_y(pitch)), _rotation_x(roll))
 
 
-def _virtual_frd_rpy_deg_from_rotation(rotation_ned_from_virtual_frd: Matrix3) -> Vector3:
-    rotation = _matrix3(rotation_ned_from_virtual_frd, name="rotation_ned_from_virtual_frd")
-    _validate_rotation(rotation, name="rotation_ned_from_virtual_frd")
+def _zyx_rpy_deg_from_rotation(
+    rotation_output_from_input: Matrix3, *, name: str, singular_message: str
+) -> Vector3:
+    """Extract right-handed active Rz(yaw) Ry(pitch) Rx(roll), degrees.
+
+    The caller names both frames. This numerical extractor does not interpret
+    its output frame as NED or perform any coordinate-frame conversion.
+    """
+    rotation = _matrix3(rotation_output_from_input, name=name)
+    _validate_rotation(rotation, name=name)
     sine_pitch = max(-1.0, min(1.0, -rotation[2][0]))
     pitch = asin(sine_pitch)
     if abs(cos(pitch)) <= 1.0e-9:
-        raise ValueError("virtual FRD roll/yaw are singular at pitch +/-90 degrees")
+        raise ValueError(singular_message)
     roll = atan2(rotation[2][1], rotation[2][2])
     yaw = atan2(rotation[1][0], rotation[0][0])
     return degrees(roll), degrees(pitch), wrap_angle_deg(degrees(yaw))
+
+
+def _virtual_frd_rpy_deg_from_rotation(rotation_ned_from_virtual_frd: Matrix3) -> Vector3:
+    return _zyx_rpy_deg_from_rotation(
+        rotation_ned_from_virtual_frd, name="rotation_ned_from_virtual_frd",
+        singular_message="virtual FRD roll/yaw are singular at pitch +/-90 degrees",
+    )
+
+
+def stereo_relative_virtual_frd_rpy_deg(rotation_right_from_left_rdf: Matrix3) -> Vector3:
+    """Right virtual-FRD orientation relative to left virtual-FRD, in degrees.
+
+    The input remains the OpenCV coordinate transform in
+    ``X_right_RDF = R_right_from_left_RDF X_left_RDF + t_right_RDF_m``.
+    Orientation summary has the inverse direction, matching ``relative_attitude``
+    for left/right body-to-world quaternions when the virtual/body mounts agree:
+    ``R_left_FRD_from_right_FRD = C R_right_RDF_from_left_RDF.T C.T``,
+    where ``C`` maps optical [Right,Down,Forward] to virtual [Forward,Right,Down].
+    No position, NED origin, body mount, or translation is inferred. At pitch
+    +/-90 degrees, roll/yaw are non-unique and a ValueError leaves the full
+    valid input matrix available to the caller for display.
+    """
+    rotation = _matrix3(rotation_right_from_left_rdf, name="rotation_right_from_left_rdf")
+    _validate_rotation(rotation, name="rotation_right_from_left_rdf")
+    relative_frd = _matmul(
+        _matmul(OPTICAL_RDF_TO_VIRTUAL_FRD, _transpose(rotation)),
+        VIRTUAL_FRD_TO_OPTICAL_RDF,
+    )
+    return _zyx_rpy_deg_from_rotation(
+        relative_frd, name="rotation_left_virtual_frd_from_right_virtual_frd",
+        singular_message="relative virtual FRD roll/yaw are singular at pitch +/-90 degrees",
+    )
 
 
 @dataclass(frozen=True)
@@ -975,6 +1014,11 @@ class OpticalPoseCandidate:
     observability_by_side: tuple[
         tuple[str, tuple[tuple[str, bool], ...]], ...
     ] = ()
+    solver_id: str = ""
+    solver_config_id: str = ""
+    solver_run_id: str = ""
+    observation_set_id: str = ""
+    batch_id: str = ""
 
     def __post_init__(self) -> None:
         candidate_id = str(self.candidate_id).strip()
@@ -998,6 +1042,11 @@ class OpticalPoseCandidate:
             raise ValueError("created_utc_ns must be non-negative")
         object.__setattr__(self, "candidate_id", candidate_id)
         object.__setattr__(self, "method", method)
+        for name in ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "batch_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str):
+                raise TypeError(f"{name} must be a string")
+            object.__setattr__(self, name, value.strip())
         object.__setattr__(self, "observability", _immutable_observability(self.observability))
         object.__setattr__(
             self,

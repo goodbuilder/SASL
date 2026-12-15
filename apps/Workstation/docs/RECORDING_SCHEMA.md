@@ -39,6 +39,49 @@ explicit `reproduce_target_coordinates_exact(path)` reconstructs rays from workb
 K,D,R,T,u,v and uses the stored world anchor to check geolocation independently of
 the saved target point. No hardware changes or original recording migration is needed.
 
+## Derived Google Earth KML
+
+The Measurement workbook worker also publishes `<prefix>_measurement.kml` and a
+companion `<prefix>_measurement.kml.json` from the same `MeasurementSnapshot`,
+including Stop and late outcomes. An offline export reads the original JSONL or
+envelope-CSV journal. Neither path recalculates geometry or reads current sensors.
+These are derived exports; the canonical records, original ellipsoid/MSL fields,
+existing hashes and workbook coordinate meanings remain unchanged.
+
+`<coordinates>` order is **longitude (degrees), latitude (degrees), height (m)**.
+Horizontal datum is WGS84; vertical datum is EGM96, with `altitudeMode=absolute`.
+For every exported target, `H_egm96 = target_altitude_ellipsoid_m - N_egm96(lat,lon)`.
+The local pinned OSGeo EGM96 15-minute GTX is evaluated through PROJ bilinear
+interpolation. Missing model/dependency never falls back to ellipsoid, constant
+origin geoid, zero height, terrain-relative height or a live GNSS observation.
+This export does not reinterpret midpoint horizontal FRD as left optical RDF.
+
+Only attempted `VALID`/`ESTIMATED` results with finite, in-range geographic values
+and ellipsoid height create points. Folders distinguish Method, solver, configuration
+and solver run. Point ExtendedData retains pair/status/solver identity, nanosecond
+UTC pair time, source ellipsoid height, `geoid_undulation_m`, the derived
+`kml_altitude_egm96_m`, and existing camera/horizontal FRD fields. Source MSL, when
+present, is labelled `recorded_target_altitude_msl_m`; it does not replace the
+explicit EGM96 conversion. LineStrings split at unavailable results, missing pair
+sequences and solver-run boundaries. Negative or below-terrain estimated heights
+are preserved, so terrain in the viewer can occlude such points.
+
+The status JSON (`schema=measurement-kml-v1`) contains `measurement_id`, snapshot
+`revision`, Measurement state, point/skip counts, coordinate order, vertical datum,
+the grid name/SHA-256/interpolation and PROJ versions, and output SHA-256.
+`state` is `READY`, `EMPTY` (no usable positions) or `FAILED` with an error.
+Rebuild read errors and missing journal records remain disclosed. Persisted grid
+provenance contains its name/hash, not a machine-specific required path. Setup and
+optional dependency commands are in the README.
+
+XML and status JSON are replaced atomically **per file**, not as a cross-file
+transaction. Failed XML replacement retains the preceding file and the failure
+status explicitly records `stale_output_preserved`. MeasurementRecord stores
+separate KML health; stable failure-category changes/recovery create `KML_EXPORT_FAILURE` and
+`KML_EXPORT_RECOVERED` events without failing original workbook/raw storage.
+Failure categories use operation, exception type and OS errno; changing temporary
+filenames in messages cannot trigger an unbounded snapshot rewrite loop.
+
 ## Purpose
 
 ### Mountain/Cloud Yaw90 reference
@@ -557,3 +600,10 @@ Pair/request/outcome/bundle mappings own recursively immutable JSON data. Serial
 detached ordinary dict/list values. Input or exported-payload mutation cannot change canonical
 bytes/hashes; no saved schema, numeric value, coordinate frame, axis order, unit or clock basis changes.
 See [Measurement runtime contract](MEASUREMENT_RUNTIME_CONTRACT.md) for current lifecycle semantics.
+
+
+## Live Drone GNSS calibration artifacts
+
+The explicit live Stop/Save profile uses drone-gnss-calibration-v1 and includes live_capture_evidence (zlib+base64 JSON, raw input SHA-256) for the exact frozen source observations used by its final model. It is generated from live callbacks independently of ordinary Measurement recording. Model statistics and the later matched-pair reference carry different model/pair identities.
+
+Runtime Method drone_gnss_calibrated / solver fixed_center_joint uses existing immutable method-evaluation schemas for profile/config/run/observation identities, actual own K,D/R,t, geometry hash and estimated time evidence. New workbook tabs are20_Drone_GNSS_Cal and M_Drone_GNSS_Cal. Runtime never reopens calibration GT or falsely tags its stored local origin as current P1 GNSS.

@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import sqlite3
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -22,6 +23,12 @@ import yaml
 import zstandard
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import CameraInfo, Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from campaigns.stereo_v1_1.collection_contract import load_collection_contract, validate_collection_contract
+from campaigns.stereo_v1_1.raw_px4 import (
+    px4_message_types, raw_message_row, topic_specs, verify_message_definitions,
+)
 
 
 PAIR_TOLERANCE_NS = 1_000_000
@@ -110,13 +117,14 @@ def read_images(attempt_dir: Path, side: str) -> list[dict]:
     return records
 
 
-def read_raw_state(attempt_dir: Path) -> list[dict]:
+def read_raw_state(attempt_dir: Path, collection_contract: dict | None = None) -> list[dict]:
     """Deserialize the authoritative raw bag, preserving simulation ns/epoch.
 
     GT position is world ENU, quaternion XYZW. Clock/header stamps are never
     substituted with rosbag receive time; static camera diagnostics retain the
     last received simulation clock solely as reception context.
     """
+    collection_contract = validate_collection_contract(collection_contract)
     from geometry_msgs.msg import PoseStamped
     from rosgraph_msgs.msg import Clock
     from std_msgs.msg import String
@@ -157,19 +165,89 @@ def read_raw_state(attempt_dir: Path) -> list[dict]:
                             or abs(sum(v*v for v in q)-1) > 0.002):
                         raise ValueError("raw GT ENU/XYZW pose contract invalid")
                     fields = {"position_world_enu_m": position, "orientation_world_from_reference_xyzw": q}
+                    if collection_contract is not None:
+                        fields.update(position_frame="gazebo_world_enu", position_axis_order="east,north,up",
+                                      orientation_parent_frame="gazebo_world_enu",
+                                      orientation_child_frame="vehicle_reference_link", quaternion_order="xyzw",
+                                      reference_link="vehicle_reference_link", source_timestamp_ns=stamp)
                 elif topic.startswith("/simulation/camera_pose_diagnostics/"):
                     payload = json.loads(msg.data)
                     if not isinstance(payload, dict):
                         raise ValueError("camera diagnostic payload is not an object")
                     # The complete immutable payload remains in the raw bag.
                     fields = {"diagnostic_payload_valid": True}
+                    if collection_contract is not None:
+                        fields.update(camera_payload=payload,
+                                      source_timestamp_ns=payload.get("gazebo_stamp_ns"),
+                                      orientation_parent_frame="gazebo_world_enu",
+                                      orientation_child_frame="gazebo_camera_link_flu", quaternion_order="xyzw")
                 else:
                     raise ValueError(f"unexpected raw state topic: {topic}")
                 rows.append({"topic": topic, "simulation_epoch": epoch,
                              "simulation_timestamp_ns": stamp, "receive_timestamp_ns": receive_ns,
                              "original_reference": f"raw_images_or_lossless_bag/state/{db.name}#message_id={message_id}",
                              **fields})
+                if collection_contract is not None:
+                    rows[-1].update(stream="state", ros_message_type=kind,
+                                    receive_time_domain="rosbag2_record_utc_ns")
+    if collection_contract is not None:
+        rows.extend(read_raw_px4(attempt_dir, rows))
+        rows.sort(key=lambda row: (row["receive_timestamp_ns"], row["original_reference"]))
     return rows
+
+
+def read_raw_px4(attempt_dir: Path, state_rows: list[dict]) -> list[dict]:
+    """Index full native messages; prior bag-clock receipt is context, not sample time."""
+    message_types = px4_message_types()
+    definitions = verify_message_definitions(attempt_dir, message_types)
+    clocks = sorted((r for r in state_rows if r["topic"] == "/clock"),
+                    key=lambda r: r["receive_timestamp_ns"])
+    clock_times = [r["receive_timestamp_ns"] for r in clocks]
+    specs = topic_specs()
+    result = []
+    for stream in dict.fromkeys(s["stream"] for s in specs):
+        expected_specs = {s["topic"]: s for s in specs if s["stream"] == stream}
+        bag = attempt_dir / "raw_images_or_lossless_bag" / stream
+        info = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]
+        compression = (info.get("compression_format") or "").lower()
+        if compression and (compression != "zstd" or str(info.get("compression_mode")).upper() != "MESSAGE"):
+            raise ValueError("unsupported raw PX4 bag compression")
+        decoder = zstandard.ZstdDecompressor() if compression else None
+        declared = {r["topic_metadata"]["name"]: int(r["message_count"])
+                    for r in info["topics_with_message_count"]}
+        if set(declared) != set(expected_specs) or any(n <= 0 for n in declared.values()):
+            raise ValueError(f"raw PX4 {stream} lacks the three required nonempty topics")
+        observed = {name: 0 for name in declared}
+        for db in _bag_files(bag):
+            with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
+                if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("raw PX4 SQLite integrity failure")
+                topics = {i: (name, kind) for i, name, kind in connection.execute("SELECT id,name,type FROM topics")}
+                for topic, kind in topics.values():
+                    if topic not in expected_specs or kind != expected_specs[topic]["ros_message_type"]:
+                        raise ValueError(f"raw PX4 topic/type mismatch: {topic}/{kind}")
+                for message_id, topic_id, receive_ns, data in connection.execute(
+                        "SELECT id,topic_id,timestamp,data FROM messages ORDER BY timestamp,id"):
+                    topic, _ = topics[topic_id]
+                    spec = expected_specs[topic]
+                    message = deserialize_message(decoder.decompress(data) if decoder else data,
+                                                  message_types[spec["message_class"]])
+                    clock_index = bisect.bisect_right(clock_times, receive_ns) - 1
+                    clock = clocks[clock_index] if clock_index >= 0 else None
+                    row = raw_message_row(
+                        message, spec, receive_timestamp_ns=receive_ns,
+                        receive_time_domain="rosbag2_record_utc_ns",
+                        simulation_epoch=clock["simulation_epoch"] if clock else None,
+                        latest_clock_timestamp_ns=clock["simulation_timestamp_ns"] if clock else None,
+                        clock_context_receive_timestamp_ns=clock["receive_timestamp_ns"] if clock else None,
+                        definition_sha256=definitions["messages"][spec["message_class"]]["schema_sha256"],
+                        original_reference=f"raw_images_or_lossless_bag/{stream}/{db.name}#message_id={message_id}",
+                    )
+                    result.append(row)
+                    observed[topic] += 1
+        if observed != declared:
+            raise ValueError(f"raw PX4 {stream} row counts differ from rosbag metadata")
+    return result
 
 
 def read_camera_info(attempt_dir: Path, side: str) -> dict:
@@ -275,12 +353,20 @@ def _stats(rows: list[dict]) -> dict:
 
 
 def index_attempt(attempt_dir: Path, run_id: str, attempt_id: str,
-                  pair_tolerance_ns: int = PAIR_TOLERANCE_NS) -> dict:
+                  pair_tolerance_ns: int = PAIR_TOLERANCE_NS,
+                  collection_contract: dict | None = None) -> dict:
     capture = json.loads((attempt_dir / "raw_capture_summary.json").read_text(encoding="utf-8"))
+    recorded_contract = validate_collection_contract(capture.get("collection_contract"))
+    collection_contract = validate_collection_contract(collection_contract)
+    if collection_contract is not None and collection_contract != recorded_contract:
+        raise ValueError("CollectionContract differs from the recorded raw capture")
+    collection_contract = recorded_contract
+    if collection_contract is not None and capture.get("protocol_version") != "1.2":
+        raise ValueError("CollectionContract raw_only requires recorded protocol 1.2")
     if capture["status"] != "CAPTURE_COMPLETE":
         raise ValueError("raw capture was not finalized successfully")
     if capture.get("protocol_version") == "1.2":
-        raw_state = read_raw_state(attempt_dir)
+        raw_state = read_raw_state(attempt_dir, collection_contract)
         with (attempt_dir / "raw_state_index.jsonl").open("x", encoding="utf-8") as handle:
             for row in raw_state:
                 handle.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
@@ -313,6 +399,14 @@ def index_attempt(attempt_dir: Path, run_id: str, attempt_id: str,
         "camera_info": {side: read_camera_info(attempt_dir, side) for side in ("left", "right")},
         "detection_processing_status": "NOT_RUN",
     }
+    if collection_contract is not None:
+        px4_rows = [r for r in raw_state if r.get("stream") == "px4"]
+        summary.update(collection_contract=collection_contract,
+                       raw_px4_message_count=len(px4_rows),
+                       raw_px4_topic_counts={s["topic"]: sum(r["topic"] == s["topic"] for r in px4_rows)
+                                             for s in topic_specs()},
+                       ground_truth_error_processing_status="NOT_RUN",
+                       attitude_calibration_status="NOT_RUN")
     (attempt_dir / "image_index_summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
@@ -325,11 +419,13 @@ def main() -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--attempt-id", required=True)
     parser.add_argument("--pair-tolerance-s", type=float, default=PAIR_TOLERANCE_NS / 1_000_000_000)
+    parser.add_argument("--collection-contract-json", type=Path)
     args = parser.parse_args()
     if not math.isfinite(args.pair_tolerance_s) or args.pair_tolerance_s < 0:
         parser.error("--pair-tolerance-s must be finite and nonnegative")
     result = index_attempt(args.attempt_dir, args.run_id, args.attempt_id,
-                           pair_tolerance_ns=round(args.pair_tolerance_s * 1_000_000_000))
+                           pair_tolerance_ns=round(args.pair_tolerance_s * 1_000_000_000),
+                           collection_contract=load_collection_contract(args.collection_contract_json))
     print(json.dumps({"status": result["status"], "pair_count": result["pair_count"],
                       "exact_pair_count": result["exact_pair_count"],
                       "left": result["left"]["frame_count"],

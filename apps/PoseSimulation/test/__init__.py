@@ -1,1 +1,0 @@
-"""PoseSimulation unit tests."""

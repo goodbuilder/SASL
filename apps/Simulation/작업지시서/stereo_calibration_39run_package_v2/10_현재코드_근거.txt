@@ -1,0 +1,89 @@
+v2 작업지시서용 현재 코드 계약 — 읽기 확인, 2026-11-06
+범위: Simulation의 지정 코드/옛03spec·04manifest/XLSX metadata만 읽음. CLI plan/preflight/run/help, 시뮬레이션, 비행, 교정, 테스트를 실행하지 않았고 코드도 수정하지 않았다. 아래 명령은 다음 세션용 문법 예시이며 실행 결과가 아니다.
+기준 경로 S=<Simulation>. 아래 코드는 S 상대경로. 확인한 controller 실제 파일명은 campaigns/stereo_v1_1/flight_controller.py이며, 지정 코드 디렉터리에서는 campaign_controller.py를 찾지 못했다.
+
+1. 가장 중요한 readiness 경계
+공식39slots에MPC_Z_VEL_MAX_DN=2.0을설정·검증하는현재상위CLI경로는없다.
+- campaign_run.py:359–364,473–478은descent_limit_mps가있을때development가아니면거부.
+- CLI777–782: --development는run한건에만, --descent-limit-mps는--development필수, --frozen-workbook도run한건에만.
+- workbook_campaign.py:1590은_run_one(output_root,source)만호출하며descent limit전달없음. main39all/resume override옵션없음.
+- workbook_campaign.py:44–66 Motion/Vehicle필드목록에도MPC_Z_VEL_MAX_DN/descent_limit_mps가없다. 임의셀추가만으로동작하지않음.
+- 개발run은campaign_run.py:657–660에서counted_in_39=false,counted_in_campaign=false. 개발비행39개를공식39개로이름만바꾸는방식은안됨.
+다음세션필요구현: 공식campaign용명시적requested descent setting을workbook/schema→frozen plan→effective/run manifest→controller 인자로연결하고매flight독립readback승인gate를적용. 현재helper재사용가능. 이전39자료는별도baseline으로보존.
+
+2. 현재 실제 CLI (CWD=S, PY는검증된Python실행기)
+문법이현재존재하는것:
+  "$PY" campaigns/stereo_v1_1/workbook_campaign.py plan --workbook "$WORKBOOK"
+  "$PY" campaigns/stereo_v1_1/workbook_campaign.py initialize --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+  "$PY" campaigns/stereo_v1_1/campaign_preflight.py --workbook "$WORKBOOK" --output-root "$NEW_ROOT" --action all
+  "$PY" campaigns/stereo_v1_1/campaign_run.py run --output-root "$NEW_ROOT" --run-id G0-P0-R01 --frozen-workbook
+  "$PY" campaigns/stereo_v1_1/workbook_campaign.py run --workbook "$WORKBOOK" --output-root "$NEW_ROOT"
+  "$PY" campaigns/stereo_v1_1/workbook_campaign.py resume --output-root "$NEW_ROOT"
+  "$PY" campaigns/stereo_v1_1/campaign_run.py qc --output-root "$NEW_ROOT"
+위formal run/resume은현재하강limit를요청설정하지않는기존정책이다. v2의2.0공식캠페인명령으로지금제시하면안된다.
+현재가능한별도개발2.0실험형식:
+  "$PY" campaigns/stereo_v1_1/campaign_run.py run --output-root "$DEV_ROOT" --run-id G0-P0-R01 --frozen-workbook --development --descent-limit-mps 2.0
+DEV_ROOT도먼저initialize및동일workbook의PREFLIGHT_PASS가필요하다. 개발별도공간/비교용이며공식39결과로집계하지않는다.
+근거:
+- workbook_campaign.py:1601–1617 action=plan/initialize/run/resume. run은workbook전체serial실행; resume는저장된frozen workbook을읽는다(1510–1526). initialize는파일을쓴다.
+- campaign_run.py:766–835 command=plan/run/all/resume/qc. output_root는이미있어야한다. plan은legacy_plan순서만출력; all/resume도_source_manifest를사용한다(818–831). 새XLSX캠페인에는workbook_campaign run/resume 또는단일run --frozen-workbook을사용해야한다.
+- campaign_run.py에는preflight명령이없다. campaign_preflight는별도파일.
+- campaign_preflight.py:577–580 --action=preflight/development/run/all/resume/all_results; 이action들은비행실행명령이아니라preflight공간정책등을선택한다.
+- NEW_ROOT는recordings/stereo_v1_1아래또는SASL_WORKSTATION_DATA_ROOT의자식이어야함(campaign_preflight239–249). 기존완료campaign root재사용금지.
+- CLI실행기가실제ROS·pymavlink·YOLO환경을갖췄는지다음세션에서검증필요. code read만으로현재launch가능성을PASS라하지않음.
+
+3. preflight는정적문서검사가아님
+campaign_preflight.py:383–410,545–553: static checks통과시headlessSITL시작+짧은capture probe를수행한다. arming/비행은하지않지만프로세스와새기록이생긴다.
+preflight_capture.py:184–220: --headless --no-yolo --raw-view로operator시작,이미지5초zstd lossless bag,상태12초, v1.2 GTreadiness/step probe.
+campaign_preflight.py:392,478–489: action preflight/all/all_results/resume는full-campaign공간확인을필수로하며run/development는그항목필수아님. environment_report는이전값history보존후갱신(558–569).
+따라서'이번세션문서만작성'을지키려면preflight도실행하지않아야한다. 문법/정적파일확인과live preflight를분리표기.
+
+4. descent helper의현재보장과없는보장
+- descent_limit_override.py:16–23: PX4v1.17.0메타기준0.5–4.0m/s,finite숫자,wireREAL32변환.2.0허용.
+- :51–99: 식별된target초기read필수; 이미2.0이면ALREADY_SET. 변경은PARAM_SET→일치echo→별도PARAM_REQUEST_READ, CONFIRMED되어야함. echo만확인으로인정하지않음.
+- descent_limit_readback.py:20,23–43:파라미터MPC_Z_VEL_MAX_DN; reference의ENU Up속도부호를바꿔positiveNEDDown최대요구속도계산. reference science만,entry/landing/feedback보정제외.
+- :136–147: readback/reference비교는diagnostic only. override없는기존run에서LIMIT_BELOW_REFERENCE/UNVERIFIED만으로자동flight차단하지않는다.
+- flight_controller.py:391–419: mode/arm전에read; requestedoverride가있으면CONFIRMED/ALREADY_SET외상태는비행시작전중단. :192–207과220–228은descent_limit_readback.json/application.json및SHA를controller결과/events에보존.
+- low-level flight_controller CLI도--descent-limit-mps를받지만상위39slot관리/재시도/기록gate를우회하는공식해법으로쓰면안됨.
+- --preflight-only도override를같이주면parameterwrite후origin관찰까지할수있음(391–427). '완전읽기전용'이라고표기금지.
+- 2.0확인은실제추종오차목표달성보장이아니다.예정속도5m/s·20deg직선science의하강성분은약1.710m/s이지만최종reference별readback비교와실제tracking검증을분리.
+
+5. 개발workbook/world contract
+config/campaign/development/descent_limit_comparison.xlsx SHA=e841c6eee2e22e46ed4f433b975e220652c621d33ede2f0a93b8da9d1471605c.
+원workbook SHA3973763fc31c6ad700e50e365ae5e2a81de4db95e601cb29beb273d9c74d2bca.
+현재source및installed world둘다SHA6a7f8d8ce71e00c97b887142bef8256b702de145d603a85b14df5f233a8c9f18로직접일치확인:
+ stereo_ground_sim/worlds/stereo_ground_drone.sdf
+ install/stereo_ground_sim/share/stereo_ground_sim/worlds/stereo_ground_drone.sdf
+개발workbook은EnvironmentContract6hash만과거7590a6b7...에서현재6a7f8d8c...로바꾼기록을가진다. provenance.json은all_run_parameters_preserved=true,nonvisualXML동일이라고기록하지만이번검토에서그전체XML차분을재검증한것은아님.
+개발workbook내Campaign은여전히stereo_39_v1_2/revision1.2/protocol_id stereo_calibration_campaign_v1_2,expected39,oldinstruction/source manifest참조. 새2.0설정이나v2실험정의가추가된파일이아니다.
+- scripts/prepare_development_environment_workbook.mjs:20–39는source/installed byte동일확인후정확히6hash셀만별도파일로변경하는기존helper. 원본overwrite거부. 이것을전체v2정의generator로취급하지않음.
+- workbook_campaign.py:604–656는EnvironmentContract campaign_fixed/all_runs 6setting과고정source/installed경로만지원. campaign_preflight.py:114–183는실제hash/world name/weather/wind를대조.
+- 'development'폴더이름자체는formal실행금지gate가아니다. 그러나이를formal에사용해도2.0override가자동적용되지는않음. v2전용workbook/campaign_id/revision/근거를별도로고정해야함.
+- 현재지원protocol_id는v1_1/v1_2뿐(workbook_campaign304–307). literal v2/2.0protocol_id와--protocol-version2.0은현재거부된다(flight_controller783,capture_streams124). 문서version2와runtime schema승격을혼동하지말것.
+
+6. 첫4pilot와QC
+공식pilot실행순서: G0-P0-R01 → G0-P4-R01 → G0-V0-R01 → G1-P4-R01.
+campaign_run.py:43,80–85 및workbook_campaign1538–1543. 이들은39slots안의기존4개이며추가비행이아니다. manifest자체첫4행(P0,P1,P2,P3)과실행pilot순서는다르다. sequence/seed는원manifest의ID별값을유지.
+tracking P95기준은현재1m 경고다: 옛03spec193,개발workbookParameters Motion.tracking_warning_p95_m=1, qc_attempt489–492. 초과시tracking_position_p95_above_configured_limit warning이며자동실패/재비행기준아님. 정상기록의나쁜tracking성능은보존.
+V0 tracking_metrics가freeze전에열리면protocol error(qc_attempt485–488); 기존postprocess도use_for_calibration일때만--reveal-tracking(campaign_run448–450). 개발control의조종진단과formalV0의최종위치평가를v2에서명확히구분해야함.
+readiness의1m추종경고를hardgate로승격하거나2m위치정확도기준과동일시하려면다음세션에명시요구/구현/실패보존정책을추가해야한다.
+
+7. pose/reference/initial 기록
+옛03specSHA301a50071ed48d8e866ac45f5fb65236a07066fcad852187928ab293d8ec0029,04manifestSHA499621b6741b487b9ef01b0359df3f2075cd10fef1afa7fd3d25668bdc330e92.
+03spec68–115: fixedopticalcentersENU±12.5,0,0.1m,baseline25m;G0heading0/0,G1+.5/−.5;vehicle_reference_link=base_linkorigin,offset0(안테나중심아님). 실제항공기roll/pitch는동역학에맡김.
+workbookParameters: renderedpitch20deg,reference/setpoint50Hz,cruise5m/s,vehicleGazebo spawn yaw−90deg. camera 'correction pitch0'와physical elevation20deg를혼동하지말것. opticalangles는levelRDF에서absolute;common/relative추가오차는0으로중립화(workbook_campaign1196–1245).
+state_recorder.py:130–146은reference_definition/offset/base_link_flu와ENU E,N,U,world←reference XYZW를저장. :202–208은camera_truth.json저장. camera_truth의rawentityquaternion은Gazebo camera-linkFLU이므로opticalRDF로해석하려면기존camera_frame_contract변환필요.
+초기yawG0Y0=0, G1primary도0이며true±.5에Y6를다시더하지않음(03spec425–433). 초기roll/pitch=측정IMUmeans. 현재calibration_solver223–225,635–644는initial_R_WC,initial_phi_theta_psi_rad,estimatedangles와prior를기록한다. 실제진실값/초기값/추정값/오차trace는평가전용으로보존하고solver입력에truth를넣지않아야함.
+
+8. capture/detector/latency 계약
+실행시campaign_run529–552:headless/no-yolo rawview로capture부터시작,rawlosslesszstd,실제YOLO는녹화후postprocess(417–443). 실시간YOLO지연이flight제어에들어가는시험이아님.
+- rawleft/right image+CameraInfo, v1.2 state bag에는clock/vehicleGT/좌우camerapose(capture_streams24–36).1GB split,256MiBcache,zstd message compression2threads(queue100),63–79.
+- minGT50Hz/preferred100Hz,카메라20Hz,YOLOtarget20Hz,1ms stereo tolerance,maxGTgap40ms,unique sourcepairs/undetected·unmatched보존. lossless/unmatched는필수(workbook_campaign1347–1360).
+- model_manifest:SHA8a2204...b777,Ultralytics8.4.127,UAVclass0,confidence.10,NMS.70,imgsz736,max_det1. postprocess206–220에서hash/version/class검증; versionoverride는개발용일때만별도인자.
+- receive timestamp와inference_end는저장되나inference_end_time_domain은offline_replay_utc_ns(postprocess132–155),실제기록은time.time_ns()184. 별도inference_start/duration계약없음. sim-exposure시각에서offline완료UTC를빼서실시간end-to-end latency라부르면안됨. v2에실시간latency성능요구가있으면새세션에서같은clockdomain의stage start/end·duration·queue age와온라인detector실험범위를추가정의해야함.
+
+9. 확정된v2범위와추가분석readiness
+사용자확정: 교정/검증새39회전체. 새영상의primaryfit는G0 Y0:25calruns×100MC×6=15,000;G1primaryzero:6calruns×100MC×6=3,600,합18,600. calibration matched200/fullV0평가. oldMC100은별도baseline.
+현재analyze_campaign CLI는--output-root/--input-root/--mc-trials/--workers만있고(2825–2836),기본G0Y0–Y6+GPS/G1primary+GPS와양scope를돌린다(2853–2859),sensor생성도수행(2887–2896). 따라서'primary-only18,600 + matched200/fullV0'를그대로선택하는현재CLI로표기불가. 기존publicsolver/sensor생성/readonlypairselection/GT후평가helper를사용하되새범위선택·실행계획·조건수·저장契約을다음세션에구현/검증할필요가있다.
+기존reuse_mc100_analysis는oldpose재사용용이므로새영상의재교정executor로사용하면안된다. 현재run_paper_reanalysis도G0 sixlevel18k/oldadmission context용이므로새39primary18,600과동일하지않다.
+이번세션deliverable은v2명세와이러한실행준비gap의명시까지. 실제실행준비PASS/비행/새교정은모두다음세션작업이다.

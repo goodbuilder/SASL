@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "stereo_ground_sim" / "models" / "x500_15m" / "model.sdf"
 
 
-def test_vehicle_reference_is_height_midpoint_sdf_frame_not_physics_link() -> None:
+def test_vehicle_reference_is_base_link_origin_sdf_frame_not_physics_link() -> None:
     root = ET.parse(MODEL).getroot()
     model = root.find("model")
     assert model is not None
@@ -43,15 +43,15 @@ def test_vehicle_reference_is_height_midpoint_sdf_frame_not_physics_link() -> No
     assert len(frames) == 1
     frame = frames[0]
     assert frame.attrib["attached_to"] == "base_link"
-    assert (frame.findtext("pose") or "").split() == ["0", "0", "-2.297088218875", "0", "0", "0"]
+    assert (frame.findtext("pose") or "").split() == ["0", "0", "0", "0", "0", "0"]
     assert model.findall("link[@name='vehicle_reference_link']") == []
 
 
 def test_reference_metadata_contract() -> None:
     assert VEHICLE_REFERENCE_LINK == "vehicle_reference_link"
-    assert VEHICLE_REFERENCE_DEFINITION == "project_defined_vehicle_reference_at_visual_height_midpoint_v1"
+    assert VEHICLE_REFERENCE_DEFINITION == "project_defined_vehicle_reference_at_base_link_origin"
     assert SOURCE_GAZEBO_ENTITY == "base_link"
-    assert REFERENCE_OFFSET_PARENT_M == (0.0, 0.0, -2.297088218875)
+    assert REFERENCE_OFFSET_PARENT_M == (0.0, 0.0, 0.0)
     assert REFERENCE_OFFSET_PARENT_RPY_RAD == (0.0, 0.0, 0.0)
     assert WORLD_FRAME == "gazebo_world_enu"
     assert POSE_TOPIC == "/model/x500_15m/pose"
@@ -62,7 +62,7 @@ def test_reference_metadata_contract() -> None:
     ("x500_2m", -1.0265138481, 0.3083),
     ("x500_15m", -6.19487643775, 1.6007),
 ])
-def test_reference_matches_visual_height_midpoint(model_name, bottom_z, top_z) -> None:
+def test_base_link_reference_preserves_model_visual_geometry(model_name, bottom_z, top_z) -> None:
     import numpy as np
 
     model_dir = MODEL.parent.parent / model_name
@@ -94,34 +94,32 @@ def test_reference_matches_visual_height_midpoint(model_name, bottom_z, top_z) -
     frame = model.find("frame[@name='vehicle_reference_link']")
     pose = tuple(map(float, frame.findtext("pose").split()))
     assert frame.get("attached_to") == "base_link"
-    assert pose == pytest.approx((0, 0, (bottom + top) / 2, 0, 0, 0), abs=1e-12)
+    assert pose == (0, 0, 0, 0, 0, 0)
+    assert pose[2] != pytest.approx((bottom + top) / 2, abs=1e-12)
     assert pose[:3] == vehicle_reference_offset_parent_m(model_name)
     assert model.find("link[@name='vehicle_reference_link']") is None
 
 
-@pytest.mark.parametrize("quaternion,expected", [
-    ((0, 0, 0, 1), (10, 20, 30 - 0.35910692405)),
-    ((0, 2**-0.5, 0, 2**-0.5), (10 - 0.35910692405, 20, 30)),
-    ((2**-0.5, 0, 0, 2**-0.5), (10, 20 + 0.35910692405, 30)),
+@pytest.mark.parametrize("quaternion", [
+    (0, 0, 0, 1),
+    (0, 2**-0.5, 0, 2**-0.5),
+    (2**-0.5, 0, 0, 2**-0.5),
 ])
-def test_reference_shift_rotates_with_vehicle_and_preserves_stamp(quaternion, expected):
+@pytest.mark.parametrize("model_name", ["x500_2m", "x500_15m"])
+def test_reference_equals_base_link_for_each_attitude_and_preserves_stamp(quaternion, model_name):
     payload = _payload(12, 345)
     payload["pose"][0]["position"] = {}
     payload["pose"].append({
-        "name": "x500_2m", "id": 16,
+        "name": model_name, "id": 16,
         "position": dict(zip("xyz", (10, 20, 30))),
         "orientation": dict(zip("xyzw", quaternion)),
     })
-    base = pose_record_world_from_payload(payload, parse_pose_v_payload(payload), parent_model_name="x500_2m")
-    reference = pose_record_to_vehicle_reference(base, "x500_2m")
-    assert reference.position_world_enu_m == pytest.approx(expected, abs=1e-12)
+    base = pose_record_world_from_payload(payload, parse_pose_v_payload(payload), parent_model_name=model_name)
+    reference = pose_record_to_vehicle_reference(base, model_name)
+    assert reference.position_world_enu_m == pytest.approx((10, 20, 30), abs=1e-12)
     assert reference.orientation_world_from_entity_xyzw == base.orientation_world_from_entity_xyzw
     assert reference.stamp_ns == 12_000_000_345
     assert base.position_world_enu_m == (10, 20, 30)  # mesh source is unchanged
-    large = pose_record_to_vehicle_reference(base, "x500_15m")
-    expected_large = tuple(p + (e - p) * (2.297088218875 / 0.35910692405)
-                           for p, e in zip((10, 20, 30), expected))
-    assert large.position_world_enu_m == pytest.approx(expected_large, abs=1e-12)
 
 
 def test_unknown_reference_model_is_rejected():
@@ -129,7 +127,7 @@ def test_unknown_reference_model_is_rejected():
         vehicle_reference_definition("unknown")
 
 
-def test_historical_origin_qualification_cannot_certify_midpoint_runtime():
+def test_midpoint_qualification_cannot_certify_base_link_origin_runtime():
     from stereo_ground_sim.correction_qualification import (
         FREEZE_ANCHOR_REPOSITORY_PATH, _validate_coordinate_contract_sources,
         load_freeze_anchor,
@@ -137,8 +135,12 @@ def test_historical_origin_qualification_cannot_certify_midpoint_runtime():
 
     repository = ROOT.parents[1]
     anchor = load_freeze_anchor(repository / FREEZE_ANCHOR_REPOSITORY_PATH)
-    # Isolate the semantic gate; the real verifier also rejects stale hashes
-    # before reaching this gate. Preserve the anchor's historical GT fields.
+    # Construct incompatible midpoint provenance in memory. The persisted
+    # historical anchor remains untouched; source hashes are a separate gate.
+    anchor["ground_truth_provenance"]["semantic_reference_definition"] = (
+        "project_defined_vehicle_reference_at_visual_height_midpoint_v1"
+    )
+    anchor["ground_truth_provenance"]["reference_translation_offset_m"] = [0, 0, -2.297088218875]
     anchor["coordinate_contract_sources"]["files"] = {}
     with pytest.raises(ValueError, match="ground_truth_source_constant_mismatch"):
         _validate_coordinate_contract_sources(anchor, repository)
@@ -158,16 +160,14 @@ def test_reference_consumer_recovers_mesh_origin():
     )
     publisher = RvizVisualizationPublisher(node, world_frame=WORLD_FRAME, ray_display_names={})
     publisher._publish_actual_drone_marker(
-        (9.64089307595, 20, 30), (0, 2**-0.5, 0, 2**-0.5), 12_000_000_345
+        (10, 20, 30), (0, 2**-0.5, 0, 2**-0.5), 12_000_000_345
     )
     position = published[0].markers[0].pose.position
     assert (position.x, position.y, position.z) == pytest.approx((10, 20, 30), abs=1e-12)
 
 
-@pytest.mark.parametrize("model_name,reference_x", [
-    ("x500_2m", 9.64089307595), ("x500_15m", 7.702911781125),
-])
-def test_live_ros_adapter_keeps_mesh_at_base_and_publishes_shifted_reference(monkeypatch, model_name, reference_x):
+@pytest.mark.parametrize("model_name", ["x500_2m", "x500_15m"])
+def test_live_ros_adapter_publishes_base_link_origin_and_preserves_mesh(monkeypatch, model_name):
     """Real adapter thread/ROS serialization with synthetic Pose_V, no flight."""
     import json
     import time
@@ -186,7 +186,7 @@ def test_live_ros_adapter_keeps_mesh_at_base_and_publishes_shifted_reference(mon
     monkeypatch.setenv("ROS_DOMAIN_ID", "87")
     monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
     rclpy.init()
-    node = rclpy.create_node("reference_midpoint_test")
+    node = rclpy.create_node("reference_base_link_test")
     poses, markers = [], []
     node.create_subscription(PoseStamped, OUTPUT_TOPIC, poses.append, 10)
     node.create_subscription(MarkerArray, RVIZ_MARKER_TOPIC, markers.append, 10)
@@ -204,7 +204,7 @@ def test_live_ros_adapter_keeps_mesh_at_base_and_publishes_shifted_reference(mon
         assert pose.header.frame_id == "gazebo_world_enu"
         assert (pose.header.stamp.sec, pose.header.stamp.nanosec) == (12, 345)
         assert (pose.pose.position.x, pose.pose.position.y, pose.pose.position.z) == pytest.approx(
-            (reference_x, 20, 30), abs=1e-12
+            (10, 20, 30), abs=1e-12
         )
         mesh = markers[-1].markers[0]
         assert (mesh.pose.position.x, mesh.pose.position.y, mesh.pose.position.z) == (10, 20, 30)

@@ -1,0 +1,4 @@
+-r requirements-source.txt
+torch==2.5.1
+torchvision==0.20.1
+ultralytics==8.3.78

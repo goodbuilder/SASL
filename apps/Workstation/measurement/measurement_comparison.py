@@ -8,6 +8,8 @@ from datetime import datetime
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from Workstation.workstation_core.coordinate_contract import GNSS_BASELINE_CENTER_FRD_FRAME
+from Workstation.workstation_core.gnss_baseline_center import DEFAULT_MAXIMUM_GNSS_AGE_S
 from Workstation.workstation_core.measurement_methods import MEASUREMENT_METHOD_LABELS
 
 
@@ -38,6 +40,19 @@ def stored_pose(value):
         return {"reason": "저장된 자세 근거를 읽을 수 없음"}
 
 
+def solver_metadata(row):
+    """Read the same identity from pending projections or completed outcomes."""
+    outcome = row.get("outcome") or {}
+    return {
+        name: str(row.get(name) or outcome.get(name) or "")
+        for name in ("method_id", "solver_id", "solver_config_id", "solver_run_id")
+    }
+
+
+def result_identity(row):
+    return tuple(solver_metadata(row).values())
+
+
 class PairCursor:
     def __init__(self):
         self.measurement_id = ""
@@ -58,14 +73,59 @@ class PairCursor:
         return self.pair_id
 
 
+def drone_position_text(snapshot):
+    """Show only live P3 samples, never substitute camera-frame measurements."""
+    position = snapshot.get("position") or {}
+    link = snapshot.get("connection_state", "DISCONNECTED")
+    state = position.get("state", "NO DATA")
+    age = position.get("age_s")
+    if link not in ("LIVE", "CONNECTED"):
+        return f"P3 위치 미확보 · {link}"
+    if state != "LIVE" or position.get("frozen"):
+        return f"P3 위치 미확보 · {state}"
+    if not isinstance(age, (float, int)) or not 0 <= age <= DEFAULT_MAXIMUM_GNSS_AGE_S:
+        return f"P3 수신 지연 · 경과 {number(age, 1)} s"
+    if (position.get("fix_type") or 0) < 3:
+        return "P3 위치 미확보 · 3D Fix 대기"
+    geo = snapshot.get("gnss_baseline_center_frd") or {}
+    lines = [
+        f"{position.get('rtk_label', 'GNSS')} · {number(age, 1)} s 전 · 영상 쌍과 비동기",
+        f"WGS84 위도 {number(position.get('latitude_deg'), 9)}°  ·  경도 {number(position.get('longitude_deg'), 9)}°  ·  MSL {number(position.get('altitude_m'))} m",
+    ]
+    if geo.get("state") == "CURRENT" and geo.get("frame") == GNSS_BASELINE_CENTER_FRD_FRAME:
+        lines.append("P1/P2 GNSS 안테나 중점 기준 · 수평 F/R/D (m) · Down은 아래 방향")
+        lines.append("  ·  ".join(f"{label}\u00a0{number(geo.get(key))}" for label, key in
+                                  zip(("Rg", "Forward", "Right", "Down"), COORDINATES["original"][0])))
+    else:
+        lines.append("GNSS 수평 F/R/D 미확보 · " + str(geo.get("reason") or geo.get("state") or "P1/P2 대기"))
+    return "\n".join(lines)
+
+
+class _PositionLabel(QtWidgets.QLabel):
+    """Keep wrapped lines visible in the stacked view inside the workspace scroll area."""
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
+
+    def setText(self, text):
+        if self.text() != text:
+            super().setText(text)
+            self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
+
+
 class MeasurementComparisonPane(QtWidgets.QWidget):
-    def __init__(self, reader, parent=None, *, clock=time.monotonic):
+    def __init__(self, reader, parent=None, *, clock=time.monotonic, drone_reader=None):
         super().__init__(parent)
+        self.drone_reader = drone_reader
+        self._focus_key = None
         self.reader, self.clock = reader, clock
         self.cursor = PairCursor()
         self.snapshot = {}
         self._method_order = []
         self._selected_method = ""
+        self._selected_result = None
+        self._displayed_pair = None
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.header = QtWidgets.QLabel("기록 결과 없음 · 영상 쌍 대기")
@@ -76,7 +136,13 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
         self.coordinate_combo = QtWidgets.QComboBox()
         for label, key in (("기존 F/R/D", "original"), ("수평 F/R/D", "level"), ("WGS84", "wgs84")):
             self.coordinate_combo.addItem(label, key)
-        layout.addWidget(self.coordinate_combo)
+        controls = QtWidgets.QHBoxLayout()
+        controls.addWidget(QtWidgets.QLabel("관찰 방식"))
+        self.view_combo = QtWidgets.QComboBox()
+        self.view_combo.addItems(["전체 Method 비교", "선택 Method + P3 위치"])
+        controls.addWidget(self.view_combo, 1)
+        controls.addWidget(self.coordinate_combo, 1)
+        layout.addLayout(controls)
         self.frame_label = QtWidgets.QLabel()
         self.frame_label.setWordWrap(True)
         self.frame_label.setFixedHeight(self.fontMetrics().height() * 3 + 4)
@@ -93,10 +159,36 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
         self.table.setMinimumHeight(170)
         self.table.setMaximumHeight(330)
         self.table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        self.model.setColumnCount(9)
-        for col, width in enumerate((260, 135, 145, 145, 145, 135, 135, 120, 300)):
+        self.model.setColumnCount(10)
+        # Keep stable logical coordinate columns while showing the solver
+        # beside its Method without requiring horizontal scrolling.
+        self.table.horizontalHeader().moveSection(9, 1)
+        for col, width in enumerate((260, 135, 145, 145, 145, 135, 135, 120, 300, 210)):
             self.table.setColumnWidth(col, width)
-        layout.addWidget(self.table)
+        self.views = QtWidgets.QStackedWidget()
+        self.views.addWidget(self.table)
+        focus = QtWidgets.QWidget()
+        focus_layout = QtWidgets.QVBoxLayout(focus)
+        focus_layout.setContentsMargins(0, 0, 0, 0)
+        self.method_combo = QtWidgets.QComboBox()
+        self.method_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.method_combo.setAccessibleName("관찰할 Method 및 Solver")
+        focus_layout.addWidget(self.method_combo)
+        self.method_position = _PositionLabel()
+        self.drone_position = _PositionLabel()
+        for title, label in (("선택 Method · 영상 쌍", self.method_position),
+                             ("P3 · Drone Pixhawk · 최신 수신", self.drone_position)):
+            group = QtWidgets.QGroupBox(title)
+            label.setTextFormat(QtCore.Qt.PlainText)
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            QtWidgets.QVBoxLayout(group).addWidget(label)
+            focus_layout.addWidget(group)
+        self.views.addWidget(focus)
+        layout.addWidget(self.views)
+        self.view_combo.currentIndexChanged.connect(self.views.setCurrentIndex)
+        self.view_combo.currentIndexChanged.connect(self._change_view)
+        self.method_combo.currentIndexChanged.connect(self.table.selectRow)
         details_group = QtWidgets.QGroupBox("선택 Method · Quality / Result / R,t")
         details_layout = QtWidgets.QVBoxLayout(details_group)
         self.details = QtWidgets.QPlainTextEdit()
@@ -132,6 +224,8 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
                     self.cursor.choose(snapshot, self.clock())
             if old_run != self.cursor.measurement_id:
                 self._method_order, self._selected_method = [], ""
+                self._selected_result = None
+                self._focus_key = None
             self.snapshot = snapshot
             self.cursor.shown_terminal = bool(snapshot.get("all_terminal"))
             self.render()
@@ -139,10 +233,22 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
             self.snapshot = {"rows": [], "reason": f"결과 조회 실패: {exc}"}
             self.render()
 
+    def _change_view(self, index):
+        if not index:
+            self.method_position.clear()
+            self.drone_position.clear()
+            self.method_position.setMinimumHeight(0)
+            self.drone_position.setMinimumHeight(0)
+        self._focus_key = self._selected_result if index else None
+        self.render()
+
     def _select(self, *_args):
         selected = self.table.selectionModel().selectedRows()
         if selected and selected[0].row() < len(self._method_order):
-            self._selected_method = self._method_order[selected[0].row()]
+            self._selected_result = self._method_order[selected[0].row()]
+            self._selected_method = self._selected_result[0]
+            if self.view_combo.currentIndex():
+                self._focus_key = self._selected_result
         self.render_details()
 
     @staticmethod
@@ -155,8 +261,14 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
         mode = self.coordinate_combo.currentData() or "original"
         fields, headers, frame = COORDINATES[mode]
         self.frame_label.setText(frame)
-        self.model.setHorizontalHeaderLabels(("Method", "계산 상태", "좌표 상태", *headers, "Ray gap (m)", "경고 / 차단 사유"))
-        rows = {row["method_id"]: row for row in self.snapshot.get("rows", ())}
+        self.model.setHorizontalHeaderLabels(("Method", "계산 상태", "좌표 상태", *headers, "Ray gap (m)", "경고 / 차단 사유", "Solver"))
+        rows = {result_identity(row): row for row in self.snapshot.get("rows", ())}
+        pair = (self.snapshot.get("measurement_id"), self.snapshot.get("pair_id"))
+        if pair != self._displayed_pair and any(any(key[1:]) for key in self._method_order):
+            # Run IDs belong to a pair. Never carry stale runs into the next
+            # pair as phantom N/A rows; legacy Method placeholders stay compatible.
+            self._method_order = []
+        self._displayed_pair = pair
         if not rows:
             self._method_order = []
         self._method_order.extend(k for k in rows if k not in self._method_order)
@@ -164,8 +276,9 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
         horizontal = self.table.horizontalScrollBar().value()
         blocker = QtCore.QSignalBlocker(self.table.selectionModel())
         self.model.setRowCount(len(self._method_order))
-        for index, method_id in enumerate(self._method_order):
-            row = rows.get(method_id, {"status": "N/A"})
+        for index, identity in enumerate(self._method_order):
+            method_id = identity[0]
+            row = rows.get(identity, {"status": "N/A"})
             data = self._values(row)
             status = row.get("status", "N/A")
             successful = status in SUCCESS
@@ -180,7 +293,8 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
                 warnings.append((evidence.get("reason") or "월드 기준 입력 없음") if available == 0 else "MSL 없음")
             reason = " · ".join(str(v) for v in (row.get("reason"), *warnings) if v)
             cells = (MEASUREMENT_METHOD_LABELS.get(method_id, method_id), status, coordinate_state,
-                     *values, number(data.get("ray_gap_m")) if successful else "—", reason)
+                     *values, number(data.get("ray_gap_m")) if successful else "—", reason,
+                     identity[1] or "legacy_unspecified")
             for col, text in enumerate(cells):
                 item = self.model.item(index, col)
                 if item is None:
@@ -191,10 +305,20 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
                 item.setToolTip(str(text))
                 if 3 <= col <= 7:
                     item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-        if self._selected_method not in self._method_order:
-            self._selected_method = next(iter(self._method_order), "")
-        if self._selected_method:
-            self.table.selectRow(self._method_order.index(self._selected_method))
+        if self._focus_key:
+            # Run IDs change per pair. Only follow an unambiguous Method/Solver/config.
+            matches = [key for key in self._method_order if key[:3] == self._focus_key[:3]]
+            if self._focus_key in matches:
+                self._selected_result = self._focus_key
+            else:
+                self._selected_result = matches[0] if len(matches) == 1 else None
+        elif self._selected_result not in self._method_order:
+            self._selected_result = next(iter(self._method_order), None)
+        if self.view_combo.currentIndex() and self._selected_result:
+            self._focus_key = self._selected_result
+        self._selected_method = self._selected_result[0] if self._selected_result else ""
+        if self._selected_result:
+            self.table.selectRow(self._method_order.index(self._selected_result))
         self.table.verticalScrollBar().setValue(vertical)
         self.table.horizontalScrollBar().setValue(horizontal)
         del blocker
@@ -213,8 +337,44 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
         self.header.setToolTip(self.header.text())
         self.render_details()
 
+    def _render_focus(self):
+        labels = []
+        for method, solver, config, run in self._method_order:
+            name = MEASUREMENT_METHOD_LABELS.get(method, method)
+            labels.append(" · ".join(filter(None, (name, solver, config))))
+        with QtCore.QSignalBlocker(self.method_combo):
+            for index, name in enumerate(labels):
+                if labels.count(name) > 1:
+                    name += " · " + self._method_order[index][3]
+                if index == self.method_combo.count():
+                    self.method_combo.addItem(name)
+                elif name != self.method_combo.itemText(index):
+                    self.method_combo.setItemText(index, name)
+            while self.method_combo.count() > len(labels):
+                self.method_combo.removeItem(len(labels))
+            index = self._method_order.index(self._selected_result) if self._selected_result else -1
+            self.method_combo.setCurrentIndex(index)
+        if index < 0:
+            self.method_position.setText(
+                "선택 결과 대기 중 · " + " · ".join(filter(None, self._focus_key[:3]))
+                if self._focus_key else "측정 결과 대기 중")
+        else:
+            headers = COORDINATES[self.coordinate_combo.currentData()][1]
+            values = [self.model.item(index, col).text() for col in range(10)]
+            coords = [f"{key}\u00a0{value}" for key, value in zip(headers, values[3:7])]
+            self.method_position.setText(
+                " · ".join(filter(None, (values[1], values[2], values[8]))) + "\n" +
+                "  ·  ".join(coords[:2]) + "\n" + "  ·  ".join(coords[2:]))
+        try:
+            text = drone_position_text(self.drone_reader()) if callable(self.drone_reader) else "P3 연결 정보 없음"
+        except Exception as exc:
+            text = f"P3 조회 실패 · {exc}"
+        self.drone_position.setText(text)
+
     def render_details(self):
-        row = next((r for r in self.snapshot.get("rows", ()) if r["method_id"] == self._selected_method), None)
+        if self.view_combo.currentIndex() == 1:
+            self._render_focus()
+        row = next((r for r in self.snapshot.get("rows", ()) if result_identity(r) == self._selected_result), None)
         if row is None:
             self.details.setPlainText(self.snapshot.get("reason") or "기록 결과 없음")
             return
@@ -222,6 +382,7 @@ class MeasurementComparisonPane(QtWidgets.QWidget):
         outcome = row.get("outcome") or {}
         attempt = outcome.get("attempt_payload") or {}
         lines = [f"{MEASUREMENT_METHOD_LABELS.get(self._selected_method, self._selected_method)} · pair={self.snapshot.get('pair_id')}",
+                 "Solver: " + json.dumps(solver_metadata(row), ensure_ascii=False),
                  f"Quality: {row.get('status')} · {row.get('reason') or ''}",
                  f"Ray gap={number(data.get('ray_gap_m'))} m · 영상 Δt={number(data.get('time_delta_s'))} s"]
         for side in ("left", "right"):

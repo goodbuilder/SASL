@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from PyQt5 import QtCore
 
 from Workstation.optical_pose.auto_selection import OpticalPoseAutoSelectJob
@@ -37,4 +39,30 @@ class OpticalPoseAutoSelectWorker(QtCore.QObject):
         self._cancel_requested = True
 
 
-__all__ = ["OpticalPoseAutoSelectWorker"]
+class OpticalPoseSolverBatchWorker(QtCore.QObject):
+    """Compute admitted immutable jobs; never register candidates or touch UI."""
+    result_ready = QtCore.pyqtSignal(object)
+    failed = QtCore.pyqtSignal(str)
+    finished = QtCore.pyqtSignal()
+
+    def __init__(self, job, parent=None):
+        super().__init__(parent)
+        self.job = job
+        self.cancel_event = threading.Event()
+
+    @QtCore.pyqtSlot()
+    def run(self):
+        try:
+            self.job.run(self.cancel_event, self.result_ready.emit)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            self.finished.emit()
+
+    def cancel(self):
+        # Called directly by the GUI owner while the worker event loop may
+        # be occupied in native code. Event.set is explicitly thread-safe.
+        self.cancel_event.set()
+
+
+__all__ = ["OpticalPoseAutoSelectWorker", "OpticalPoseSolverBatchWorker"]

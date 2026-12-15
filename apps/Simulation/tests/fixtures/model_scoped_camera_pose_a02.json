@@ -1,0 +1,110 @@
+{
+  "source_schema": "camera_pose_comparison/v1",
+  "source_artifact_sha256": "9b9217b9ee0dd2c86dbb01083d95119cbac67ebffffa08bcb6d3cc7de2c0359e",
+  "source_run_id": "G0-P0-R01",
+  "source_attempt_id": "a02",
+  "camera_payloads": {
+    "left": {
+      "camera_label": "left",
+      "desired_optical_position_world_enu_m": [
+        -12.5,
+        0.0,
+        0.1
+      ],
+      "desired_to_observed_optical_delta_norm_m": 2.512892853630821e-15,
+      "desired_to_observed_optical_delta_world_enu_m": [
+        1.7763568394002505e-15,
+        -1.6692294137449876e-15,
+        -6.106226635438361e-16
+      ],
+      "desired_to_observed_optical_orientation_delta_deg": 0.0,
+      "gazebo_stamp_ns": 20156000000,
+      "generated_sdf_sha256": "3e3d91158e33aee2c3191f71fa3fdf74172491c1c536fdc95ac3182685e2f80e",
+      "observed_base_link_entity_id": -1,
+      "observed_base_link_entity_name": "left_stereo_camera::base_link",
+      "observed_base_link_orientation_world_from_entity_xyzw": [
+        0.12278780384268699,
+        -0.12278780381750277,
+        0.6963642404159204,
+        0.6963642402730934
+      ],
+      "observed_base_link_position_world_enu_m": [
+        -12.5,
+        0.0,
+        0.1
+      ],
+      "observed_optical_entity_id": -1,
+      "observed_optical_entity_name": "left_stereo_camera::optical_link",
+      "observed_optical_minus_base_link_norm_m": 2.512892853630821e-15,
+      "observed_optical_minus_base_link_orientation_delta_deg": 0.0,
+      "observed_optical_minus_base_link_world_enu_m": [
+        1.7763568394002505e-15,
+        -1.6692294137449876e-15,
+        -6.106226635438361e-16
+      ],
+      "observed_optical_orientation_world_from_entity_xyzw": [
+        0.12278780384268695,
+        -0.12278780381750273,
+        0.6963642404159204,
+        0.6963642402730934
+      ],
+      "observed_optical_position_world_enu_m": [
+        -12.499999999999998,
+        -1.6692294137449876e-15,
+        0.0999999999999994
+      ],
+      "schema": "camera_pose_comparison/v1"
+    },
+    "right": {
+      "camera_label": "right",
+      "desired_optical_position_world_enu_m": [
+        12.5,
+        0.0,
+        0.1
+      ],
+      "desired_to_observed_optical_delta_norm_m": 1.7901241561206692e-15,
+      "desired_to_observed_optical_delta_world_enu_m": [
+        1.7763568394002505e-15,
+        -7.59437271535883e-17,
+        2.0816681711721685e-16
+      ],
+      "desired_to_observed_optical_orientation_delta_deg": 0.0,
+      "gazebo_stamp_ns": 20148000000,
+      "generated_sdf_sha256": "3e3d91158e33aee2c3191f71fa3fdf74172491c1c536fdc95ac3182685e2f80e",
+      "observed_base_link_entity_id": -1,
+      "observed_base_link_entity_name": "right_stereo_camera::base_link",
+      "observed_base_link_orientation_world_from_entity_xyzw": [
+        0.12278780384268699,
+        -0.12278780381750277,
+        0.6963642404159204,
+        0.6963642402730934
+      ],
+      "observed_base_link_position_world_enu_m": [
+        12.5,
+        0.0,
+        0.1
+      ],
+      "observed_optical_entity_id": -1,
+      "observed_optical_entity_name": "right_stereo_camera::optical_link",
+      "observed_optical_minus_base_link_norm_m": 1.7901241561206692e-15,
+      "observed_optical_minus_base_link_orientation_delta_deg": 0.0,
+      "observed_optical_minus_base_link_world_enu_m": [
+        1.7763568394002505e-15,
+        -7.59437271535883e-17,
+        2.0816681711721685e-16
+      ],
+      "observed_optical_orientation_world_from_entity_xyzw": [
+        0.12278780384268695,
+        -0.12278780381750273,
+        0.6963642404159204,
+        0.6963642402730934
+      ],
+      "observed_optical_position_world_enu_m": [
+        12.500000000000002,
+        -7.59437271535883e-17,
+        0.10000000000000021
+      ],
+      "schema": "camera_pose_comparison/v1"
+    }
+  }
+}

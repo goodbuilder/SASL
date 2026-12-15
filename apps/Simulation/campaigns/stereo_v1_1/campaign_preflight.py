@@ -22,9 +22,8 @@ OUTPUT_PARENT = SIM_ROOT / "recordings" / "stereo_v1_1"
 sys.path.insert(0, str(SIM_ROOT))
 
 from campaigns.stereo_v1_1.plan_campaign import build_plan
-from campaigns.stereo_v1_1.campaign_run import _existing_sitl_processes
+from campaigns.stereo_v1_1.campaign_run import _existing_sitl_processes, _raw_only, _px4_root
 from campaigns.stereo_v1_1.preflight_capture import run_group
-from campaigns.stereo_v1_1.runtime_paths import root_python_path
 
 
 MINIMUM_NEXT_RUN_BYTES = 10_000_000_000
@@ -237,24 +236,6 @@ def _reference_geometry() -> dict:
     return results
 
 
-def _short_probe_blockers(checks: list[dict]) -> list[str]:
-    """Return static failures that prevent no-YOLO short-capture probes.
-
-    CUDA availability still blocks the campaign, but it is independent of the
-    headless camera/state probes and their storage-rate measurement. Permit
-    those probes only when the isolated YOLO runtime itself imports cleanly.
-    """
-    blockers = []
-    for check in checks:
-        if not check["required"] or check["status"] == "PASS":
-            continue
-        if (check["name"] == "isolated_yolo_python_and_device"
-                and check.get("detail", {}).get("required_imports_exit") == 0):
-            continue
-        blockers.append(check["name"])
-    return blockers
-
-
 def collect(output_root: Path, action: str = "preflight",
             workbook_path: Path | None = None) -> dict:
     output_root = output_root.resolve()
@@ -276,19 +257,22 @@ def collect(output_root: Path, action: str = "preflight",
     else:
         plan = build_plan()
         geometry = _reference_geometry()
+    raw_collection = workbook_plan is not None and _raw_only(workbook_plan)
     disk = shutil.disk_usage(output_root)
     ros_workspace = Path(os.environ.get("SASL_ROS_WORKSPACE", REPO_ROOT / "workspace" / "main")).expanduser().resolve()
-    px4_root = Path(os.environ.get("PX4_DIR", SIM_ROOT / "PX4-Autopilot")).expanduser().resolve()
+    px4_root = (_px4_root() if raw_collection else
+                Path(os.environ.get("PX4_DIR", SIM_ROOT / "PX4-Autopilot")).expanduser().resolve())
     px4_binary = px4_root / "build" / "px4_sitl_default" / "bin" / "px4"
-    root_python = root_python_path(SIM_ROOT)
+    root_python = Path(os.environ.get("STEREO_V1_1_ROOT_PYTHON", sys.executable)).expanduser()
     yolo_python = Path(os.environ.get(
         "STEREO_V1_1_YOLO_PYTHON", str(SIM_ROOT / ".venv" / "bin" / "python")
     )).expanduser()
     if not yolo_python.is_absolute():
         yolo_python = SIM_ROOT / yolo_python
     yolo_python = Path(os.path.abspath(yolo_python))
-    model_manifest = json.loads((CAMPAIGN_ROOT / "model_manifest.json").read_text(encoding="utf-8"))
-    model_path = REPO_ROOT / model_manifest["owned_path_from_repo_root"]
+    model_manifest = (None if raw_collection else
+                      json.loads((CAMPAIGN_ROOT / "model_manifest.json").read_text(encoding="utf-8")))
+    model_path = None if model_manifest is None else REPO_ROOT / model_manifest["owned_path_from_repo_root"]
     checks = []
 
     def record(name: str, ok: bool, detail, *, required: bool = True):
@@ -348,7 +332,7 @@ def collect(output_root: Path, action: str = "preflight",
     else:
         controller_python_detail = {"error": "controller interpreter does not exist"}
     record("root_python", controller_python_ok, controller_python_detail)
-    yolo_runtime_ok = yolo_python.is_file()
+    yolo_runtime_ok = False if raw_collection else yolo_python.is_file()
     yolo_device = os.environ.get("STEREO_V1_1_YOLO_DEVICE", "cuda:0")
     yolo_backend = os.environ.get("YOLO_TORCH_BACKEND", "cuda")
     yolo_detail = {"path_from_sim_root": (str(yolo_python.relative_to(SIM_ROOT.resolve()))
@@ -381,7 +365,10 @@ def collect(output_root: Path, action: str = "preflight",
         except (OSError, subprocess.TimeoutExpired) as exc:
             yolo_runtime_ok = False
             yolo_detail["error"] = str(exc)
-    record("isolated_yolo_python_and_device", yolo_runtime_ok, yolo_detail)
+    if raw_collection:
+        record("raw_collection_skips_yolo", True, {"pipeline_mode": "raw_only", "yolo_required": False})
+    else:
+        record("isolated_yolo_python_and_device", yolo_runtime_ok, yolo_detail)
     px4_tag = _command_version([
         "git", "-C", str(px4_root), "describe", "--tags", "--exact-match", "HEAD",
     ]) if px4_root.is_dir() else {"available": False, "version": None}
@@ -389,10 +376,14 @@ def collect(output_root: Path, action: str = "preflight",
         "expected_tag": "v1.17.0", "binary_present": px4_binary.is_file(),
         "observed_tag": px4_tag.get("version"), "binary_sha256": _sha256(px4_binary),
     })
-    record("pinned_yolo_model", model_path.is_file() and _sha256(model_path) == model_manifest["sha256"], {
-        "path_from_repo_root": model_manifest["owned_path_from_repo_root"],
-        "expected_sha256": model_manifest["sha256"], "observed_sha256": _sha256(model_path),
-    })
+    if not raw_collection:
+        record("pinned_yolo_model", model_path.is_file() and _sha256(model_path) == model_manifest["sha256"], {
+            "path_from_repo_root": model_manifest["owned_path_from_repo_root"],
+            "expected_sha256": model_manifest["sha256"], "observed_sha256": _sha256(model_path),
+        })
+    else:
+        record("px4_native_parameter_reader", (px4_binary.parent / "px4-param").is_file(),
+               {"binary_role": "px4-param", "operation": "show -a; all-three full snapshot"})
     tools = {
         # `ros2 --version` is not a supported CLI verb in this Humble setup;
         # listing packages verifies the sourced CLI instead.
@@ -404,11 +395,12 @@ def collect(output_root: Path, action: str = "preflight",
     record("runtime_commands", all(item.get("available") for item in tools.values()), tools)
     active = _existing_sitl_processes()
     record("no_existing_sitl_stack", not active, {"matching_process_ids": active})
-    probe_blockers = _short_probe_blockers(checks)
+    static_failures = [check["name"] for check in checks
+                       if check["required"] and check["status"] != "PASS"]
     live_results = []
     storage_estimate = None
     full_space_required = action in {"preflight", "all", "all_results", "resume"}
-    if not probe_blockers:
+    if not static_failures:
         if workbook_plan is None:
             spec = json.loads((CAMPAIGN_ROOT / "protocol" / "03_experiment_spec.json").read_text(encoding="utf-8-sig"))
             probes = [(group, lambda group=group: run_group(output_root, group, spec))
@@ -501,7 +493,7 @@ def collect(output_root: Path, action: str = "preflight",
                    required=full_space_required)
     else:
         record("live_short_captures", False,
-               {"status": "SKIPPED", "static_blockers": probe_blockers}, required=False)
+               {"status": "SKIPPED", "static_blockers": static_failures}, required=False)
         record("space_for_full_campaign", False,
                {"status": "NOT_MEASURED_BECAUSE_STATIC_PREFLIGHT_FAILED"},
                required=full_space_required)
@@ -536,6 +528,7 @@ def collect(output_root: Path, action: str = "preflight",
         "protocol_sha256": None if plan is None else plan["protocol_sha256"],
         "workbook_sha256": None if workbook_plan is None else workbook_plan["workbook_sha256"],
         "environment_contract": environment_contract_evidence,
+        "collection_contract": None if workbook_plan is None else workbook_plan.get("collection_contract"),
         "frozen_profile_hashes": {} if plan is None else {
             name: profile["sha256"] for name, profile in plan["profiles"].items()
         },
@@ -547,13 +540,12 @@ def collect(output_root: Path, action: str = "preflight",
                          "capture_streams.py", "state_recorder.py", "qc_attempt.py",
                          "preflight_capture.py", "calibration_solver.py", "analyze_campaign.py",
                          "workbook_campaign.py", "setpoint_cadence.py", "science_dispatch.py",
-                         "capture_readiness.py", "simulation_stepper.py", "verify_simulation_steps.py",
-                         "offboard_arming.py", "runtime_paths.py", "requirements-controller.txt")
+                         "capture_readiness.py", "simulation_stepper.py", "verify_simulation_steps.py", "offboard_arming.py")
         },
         "software": {
             "python": sys.version.split()[0], "python_executable_role": "preflight process",
             "gazebo": tools["gz"], "ros2": tools["ros2"], "colcon": tools["colcon"],
-            "yolo_device_requested": yolo_device,
+            "yolo_device_requested": None if raw_collection else yolo_device,
             "px4_expected": "v1.17.0",
         "px4_source_from_repo_root": (
             str(px4_root.relative_to(REPO_ROOT)) if px4_root.is_relative_to(REPO_ROOT)

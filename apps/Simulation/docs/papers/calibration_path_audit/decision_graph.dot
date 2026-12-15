@@ -1,0 +1,21 @@
+digraph plan {
+  graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.35", ranksep="0.5"];
+  node [shape=box, style="rounded,filled", fillcolor="#eef3f8", color="#496477", fontname="Noto Sans CJK KR", fontsize=12, margin="0.18,0.12"];
+  edge [fontname="Noto Sans CJK KR", fontsize=10, color="#526879"];
+  now [label="현재: 기존 결과의 사례 연구\n보정·평가 결합 표본 규칙의 순위 역전",fillcolor="#dcefe5"];
+  b [label="추천 B: 사전정보 의존성 분리\n보정 승인·보류 방법 (미검증)",fillcolor="#dce9fa"];
+  c [label="대안 C: 평가 프레임 고정\n2×2 비교 후 예산 안정성 검증"];
+  d [label="장기 D: bbox 기준점 편향 분리\n우선 식별성 검사"];
+  g [label="GT 없는 입력·정보 분해 검사\n동일 가용성 baseline 비교"];
+  h [label="새 평가 데이터에서 검증\n규칙·mask·threshold 사전 동결"];
+  paper [label="통과: 방법 논문\n성능과 적용 한계를 함께 보고",fillcolor="#dcefe5"];
+  fallback [label="효과 없음: 실패 지형도 또는\n현재 기술적 사례 연구 유지",fillcolor="#fff0d8"];
+  stop [label="식별 불가: STOP\n관측 추가 전 joint claim 금지",fillcolor="#f6dddd"];
+  now -> b [label="CHOOSE 우선 추천"];
+  now -> c [label="CHOOSE 대안"];
+  now -> d [label="CHOOSE 장기"];
+  b -> g; g -> h [label="IF 통과"]; g -> c [label="IF 분해 불가"];
+  h -> paper [label="IF 위험 감소"]; h -> fallback [label="IF 차이 없음"];
+  c -> fallback [label="IF 효과 소멸"]; c -> h [label="IF 효과 분리됨"];
+  d -> stop [label="IF 구별 불가"]; d -> h [label="IF 식별 가능"];
+}

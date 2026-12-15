@@ -4,6 +4,8 @@ Solver eligibility remains backend-owned; local text is an affordance projection
 
 from __future__ import annotations
 
+import json
+
 from collections.abc import Mapping
 from PyQt5 import QtCore, QtWidgets
 from .layouts import load_component_form, bind_component_form
@@ -13,6 +15,7 @@ from .layouts import load_component_form, bind_component_form
 class MethodControls(QtCore.QObject):
     information_changed = QtCore.pyqtSignal()
     mountain_lines_changed = QtCore.pyqtSignal(bool)
+    command_requested = QtCore.pyqtSignal(str, object)
 
     def __init__(self, parent=None, *, make_solver_button, create_combine_button, populate_combine_page):
         super().__init__(parent)
@@ -28,10 +31,101 @@ class MethodControls(QtCore.QObject):
         combine_page = self.method_tabs.widget(self.method_tabs.count() - 1)
         populate_combine_page(combine_page.layout())
         bind_component_form(combine_page, self, "methods")
+        self._solver_catalog = {}
+        self._solver_overrides = {}
+        self._solver_catalog_signature = None
+        for method_id, button in self.solver_all_buttons.items():
+            button.clicked.connect(lambda _checked=False, method_id=method_id: self.command_requested.emit(
+                "alignment.pose.solve_all", self.solver_payload(method_id, all_solvers=True)
+            ))
+        for method_id, button in self.solver_settings_buttons.items():
+            button.clicked.connect(lambda _checked=False, method_id=method_id: self._edit_solver_settings(method_id))
+        self.set_solver_catalog([])
         self.mountain_hide_auto_lines_checkbox.toggled.connect(self.mountain_lines_changed.emit)
         self.mountain_lines_changed.emit(True)
         self.destroyed.connect(self.readiness_group.deleteLater)
         self.destroyed.connect(self.method_tabs.deleteLater)
+
+    def set_solver_catalog(self, records: object) -> None:
+        if not isinstance(records, (list, tuple)):
+            return
+        catalog = {str(row.get("solver_config_id") or ""): dict(row)
+                   for row in records if isinstance(row, Mapping) and row.get("solver_config_id")}
+        signature = json.dumps(catalog, sort_keys=True, default=str)
+        if signature == self._solver_catalog_signature:
+            return
+        previous = {method: {str(widget.item(i).data(QtCore.Qt.UserRole)) for i in range(widget.count())
+                             if widget.item(i).checkState() == QtCore.Qt.Checked}
+                    for method, widget in self.solver_lists.items()}
+        first = self._solver_catalog_signature is None or not self._solver_catalog
+        self._solver_catalog, self._solver_catalog_signature = catalog, signature
+        for method, widget in self.solver_lists.items():
+            widget.blockSignals(True)
+            widget.clear()
+            rows = [(key, row) for key, row in catalog.items() if row.get("method_id") == method]
+            for index, (key, row) in enumerate(rows):
+                settings = row.get("settings") or {}
+                suffix = " / " + str(settings["refinement"]) if "refinement" in settings else ""
+                item = QtWidgets.QListWidgetItem(str(row.get("solver_id") or "") + suffix)
+                item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+                item.setData(QtCore.Qt.UserRole, key)
+                item.setToolTip(json.dumps(settings, ensure_ascii=False, sort_keys=True))
+                item.setCheckState(QtCore.Qt.Checked if key in previous[method] or (first and index == 0) else QtCore.Qt.Unchecked)
+                widget.addItem(item)
+            widget.blockSignals(False)
+            if rows:
+                widget.setCurrentRow(0)
+            self.solver_all_buttons[method].setEnabled(bool(rows))
+            self.solver_settings_buttons[method].setEnabled(bool(rows))
+
+    def solver_payload(self, method_id: str, *, all_solvers: bool = False) -> dict[str, object]:
+        widget = self.solver_lists.get(method_id)
+        selected = [] if widget is None else [str(widget.item(index).data(QtCore.Qt.UserRole))
+                    for index in range(widget.count())
+                    if all_solvers or widget.item(index).checkState() == QtCore.Qt.Checked]
+        return {"method_id": method_id, "solver_config_ids": selected,
+                "solver_overrides": {key: dict(self._solver_overrides[key]) for key in selected if key in self._solver_overrides}}
+
+    def all_solver_overrides(self) -> dict[str, object]:
+        return {key: dict(value) for key, value in self._solver_overrides.items()}
+
+    def _edit_solver_settings(self, method_id: str) -> None:
+        widget = self.solver_lists[method_id]
+        item = widget.currentItem()
+        if item is None:
+            return
+        key = str(item.data(QtCore.Qt.UserRole))
+        record = self._solver_catalog[key]
+        settings = dict(record.get("settings") or {})
+        settings.update(self._solver_overrides.get(key, {}))
+        dialog = QtWidgets.QDialog(widget)
+        dialog.setWindowTitle(str(record.get("solver_id")) + " 설정")
+        layout = QtWidgets.QVBoxLayout(dialog)
+        info = QtWidgets.QPlainTextEdit(json.dumps(settings, ensure_ascii=False, indent=2), dialog)
+        info.setReadOnly(True)
+        info.setMaximumHeight(150)
+        layout.addWidget(info)
+        editable = "seed" in settings and "ransac" in settings
+        if editable:
+            form = QtWidgets.QFormLayout()
+            seed = QtWidgets.QSpinBox(dialog)
+            seed.setRange(0, 2147483647)
+            seed.setValue(int(settings["seed"]))
+            ransac = QtWidgets.QCheckBox("사용", dialog)
+            ransac.setChecked(bool(settings["ransac"]))
+            form.addRow("RANSAC seed", seed)
+            form.addRow("RANSAC", ransac)
+            layout.addLayout(form)
+        else:
+            layout.addWidget(QtWidgets.QLabel("이 Solver의 현재 설정은 읽기 전용입니다.", dialog))
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, parent=dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec_() == QtWidgets.QDialog.Accepted and editable:
+            self._solver_overrides[key] = {"seed": seed.value(), "ransac": ransac.isChecked()}
+            item.setToolTip(json.dumps(dict(settings, **self._solver_overrides[key]), ensure_ascii=False, sort_keys=True))
+        dialog.deleteLater()
 
     def set_readiness(self, readiness: Mapping[str, object]) -> None:
         for key, widget in self.readiness_values.items():

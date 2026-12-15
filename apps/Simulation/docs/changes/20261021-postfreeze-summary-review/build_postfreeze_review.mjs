@@ -27,8 +27,10 @@ const analysis = path.join(repo, analysisRel);
 const analysisId = "analysis_9cfd7c6cd10b";
 const sourceWorkbookRel = relativeCampaign + "/stereo_v1_2_summary.xlsx";
 const sourceWorkbookPath = path.join(repo, sourceWorkbookRel);
-const outputDirRel = relativeCampaign + "/outputs/20261021-postfreeze-summary-review";
-const outputDir = path.join(repo, outputDirRel);
+const defaultOutputDirRel = relativeCampaign + "/outputs/20261021-postfreeze-summary-review";
+const outputDir = process.env.SASL_REPORT_WORKBOOK_OUTPUT_DIR
+  ? path.resolve(process.env.SASL_REPORT_WORKBOOK_OUTPUT_DIR)
+  : path.join(repo, defaultOutputDirRel);
 const outputPath = path.join(outputDir, "stereo_v1_2_summary_postfreeze_reviewed.xlsx");
 // Bounded disposable renders only; they are regenerated under /tmp and are not analysis inputs.
 const previewDir = "/tmp/sasl-postfreeze-review/previews";

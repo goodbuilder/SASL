@@ -22,12 +22,12 @@ def test_all_methods_show_expanded_rt_matching_dedicated_tab(tmp_path):
     path = write_measurement_workbook(snapshot, record.workbook_path)
     sheets = read_workbook(path)
     assert tuple(sheets)[:5] == FRONT_SHEETS
-    assert len(sheets) == 40
+    assert len(sheets) == 30 + len(MEASUREMENT_METHOD_IDS)
     assert "05_그래프" in sheets
     grid = sheets["04_Rt"]
     header = next(i for i, row in enumerate(grid) if row and row[0] == "R,t 번호")
     rt = {r["R,t 번호"]: r for r in table_rows(grid, header)}
-    assert len(rt) == 10
+    assert len(rt) == len(MEASUREMENT_METHOD_IDS)
     locations = rt_locations(snapshot)
     for method in MEASUREMENT_METHOD_IDS:
         method_grid = sheets[METHOD_SHEET_NAMES[method]]
@@ -74,7 +74,7 @@ def test_continuation_sheets_preserve_flat_rows_and_exact_reproduction(tmp_path,
     path = write_measurement_workbook(record.snapshot(), record.workbook_path)
     sheets = read_workbook(path)
     assert any(name.startswith("91_Exact_") for name in sheets)
-    assert len(table_rows_with_parts(sheets, "90_Flat")) == 30
+    assert len(table_rows_with_parts(sheets, "90_Flat")) == 3 * len(MEASUREMENT_METHOD_IDS)
     results = reproduce_workbook_exact(path)
     assert len(results) == 3
     assert all(row.bit_equal for row in results)

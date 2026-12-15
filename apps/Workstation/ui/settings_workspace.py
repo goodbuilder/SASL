@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from ipaddress import IPv4Address
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -65,6 +66,9 @@ class SettingsWorkspace(QtWidgets.QWidget):
                     raise ValueError(f"Designer option label/value count mismatch: {key}")
                 for index, value in enumerate(values):
                     widget.setItemData(index, value)
+                if key == "gcs_method_id":
+                    for method, label in MEASUREMENT_METHOD_LABELS.items():
+                        widget.addItem(label, method)
                 widget.setCurrentIndex(0)
             self._set_widget_value(key, self._field_value(key))
         self._set_widget_value(
@@ -112,6 +116,164 @@ class SettingsWorkspace(QtWidgets.QWidget):
         self._refresh_gnss_mode_controls()
         self._refresh_settings_credential_status()
 
+        self._gcs_timer = QtCore.QTimer(self)
+        self._gcs_timer.setInterval(200)
+        self._gcs_timer.timeout.connect(self._poll_gcs)
+        self.gcsMethod.currentIndexChanged.connect(lambda: self._load_solvers())
+        self.gcsRefresh.clicked.connect(lambda: self._load_solvers(self.gcsSolver.currentData()))
+        self.gcsStart.clicked.connect(self._start_gcs)
+        self.gcsStop.clicked.connect(self._stop_gcs)
+        self.gcsTarget.setText("drone")
+        for index, source in enumerate(("live", "fixed", "pixhawk")):
+            self.gcsSource.setItemData(index, source)
+        self.gcsSource.currentIndexChanged.connect(self._change_gcs_source)
+        self.gcsOnce.clicked.connect(lambda: self._start_gcs_test(False))
+        self.tabs.currentChanged.connect(self._stop_hidden_test)
+        self._change_gcs_source()
+        self._restore_solver()
+        self._gcs_applied = self._gcs_settings()
+        if self.gcsAuto.isChecked() and self.gcsMethod.currentData():
+            self._start_gcs()
+
+    def _restore_solver(self):
+        self._load_solvers((self._value("gcs_solver_id"), self._value("gcs_solver_config_id")))
+
+    def _load_solvers(self, selected=None):
+        self.gcsSolver.clear()
+        self.gcsSolver.addItem("Automatic (single solver only)", ("", ""))
+        method = self.gcsMethod.currentData()
+        if not method:
+            return
+        reader = getattr(self.backend, "measurement_methods_snapshot", None)
+        try:
+            rows = (reader() or {}).get("solver_methods", ()) if callable(reader) else ()
+        except Exception as exc:
+            self.gcsStatus.setText(f"Solver list unavailable: {exc}")
+            rows = ()
+        for row in rows:
+            if row.get("method_id") != method:
+                continue
+            key = (row.get("solver_id") or "legacy_unspecified", row.get("solver_config_id", ""))
+            label = key[0] if key[0] != "legacy_unspecified" else "Default solver"
+            if key[1]:
+                label += f" · {key[1][-12:]}"
+            self.gcsSolver.addItem(label, key)
+        if selected and any(selected):
+            for index in range(self.gcsSolver.count()):
+                if self.gcsSolver.itemData(index) == selected:
+                    self.gcsSolver.setCurrentIndex(index)
+                    return
+            self.gcsSolver.addItem(f"Unavailable · {selected[0]} · {selected[1][-12:]}", selected)
+            self.gcsSolver.setCurrentIndex(self.gcsSolver.count() - 1)
+
+    def _change_gcs_source(self):
+        source = self.gcsSource.currentData()
+        live = source == "live"
+        for widget in (self.gcsMethod, self.gcsMethodLabel, self.gcsSolver, self.gcsSolverLabel,
+                       self.gcsRefresh, self.gcsHelp, self.gcsAuto):
+            widget.setVisible(live)
+        self.gcsTestFields.setVisible(not live)
+        self.gcsFixed.setVisible(source == "fixed")
+        self.gcsDroneHelp.setVisible(source == "pixhawk")
+        self.gcsOnce.setVisible(not live)
+        self.gcsStart.setText("Start TX" if live else "Start Test")
+        self.gcsStop.setText("Stop TX" if live else "Stop Test")
+        self.gcsPacket.clear()
+        self.gcsStatus.setText("Stopped" if live else "TEST · Ready")
+        self.gcsMetrics.setText("0 Hz · Sent 0 · Errors 0 · Dropped 0")
+        self._gcs_controls(False)
+
+    def _stop_hidden_test(self):
+        if (self._gcs_timer.isActive() and self.gcsSource.currentData() != "live"
+                and (not self.isVisible() or self.tabs.currentWidget() is not self.gcsTab)):
+            self._stop_gcs()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self._gcs_timer.isActive() and self.gcsSource.currentData() != "live":
+            self._stop_gcs()
+
+    def _start_gcs_test(self, repeat):
+        from Workstation.measurement.gcs_simulation import TestReportSettings
+
+        self.gcsPacket.clear()
+        try:
+            settings = TestReportSettings(
+                ip=self.gcsIp.text().strip(), port=self.gcsPort.value(), source=self.gcsSource.currentData(),
+                latitude_deg=self.gcsLat.value(), longitude_deg=self.gcsLon.value(),
+                altitude_msl_m=self.gcsAlt.value(), score=self.gcsScore.value(),
+                target=self.gcsTarget.text().strip(), rate_hz=self.gcsFrequency.value())
+            status = self.backend.start_gcs_test(settings, repeat=repeat)
+        except Exception as exc:
+            self.gcsStatus.setText(f"TEST · Cannot send: {exc}")
+            return
+        if repeat:
+            self._gcs_controls(True)
+            self._gcs_timer.start()
+        self._show_gcs(status)
+
+    def _gcs_controls(self, running):
+        self.gcsDestination.setEnabled(not running)
+        self.gcsSource.setEnabled(not running)
+        self.gcsTestFields.setEnabled(not running)
+        command = "start_gcs_tx" if self.gcsSource.currentData() == "live" else "start_gcs_test"
+        available = not running and callable(getattr(self.backend, command, None))
+        self.gcsStart.setEnabled(available)
+        self.gcsOnce.setEnabled(available)
+        self.gcsStop.setEnabled(running)
+
+    def _gcs_settings(self):
+        return (self.gcsIp.text().strip(), self.gcsPort.value(), self.gcsMethod.currentData(),
+                *self.gcsSolver.currentData(), self.gcsAuto.isChecked())
+
+    def gcs_settings_applied(self):
+        current = self._gcs_settings()
+        if (self.gcsSource.currentData() == "live" and current != self._gcs_applied
+                and current[-1] and current[2] and not self._gcs_timer.isActive()):
+            self._start_gcs()
+        self._gcs_applied = current
+
+    def _start_gcs(self):
+        if self.gcsSource.currentData() != "live":
+            self._start_gcs_test(True)
+            return
+        from Workstation.measurement.gcs import Destination
+
+        try:
+            destination = Destination(*self._gcs_settings()[:-1])
+            self.backend.start_gcs_tx(destination)
+        except Exception as exc:
+            self.gcsStatus.setText(f"Cannot start TX: {exc}")
+            return
+        self._gcs_controls(True)
+        self.gcsPacket.clear()
+        self._gcs_timer.start()
+        self._poll_gcs()
+
+    def _stop_gcs(self):
+        self._gcs_timer.stop()
+        self._show_gcs(self.backend.stop_gcs_tx())
+        self._gcs_controls(False)
+
+    def dispose_view_resources(self):
+        if self._gcs_timer.isActive():
+            self._stop_gcs()
+
+    def _poll_gcs(self):
+        self._show_gcs(self.backend.gcs_tx_snapshot())
+
+    def _show_gcs(self, snapshot):
+        if not snapshot:
+            return
+        self.gcsStatus.setText(snapshot["state"])
+        self.gcsMetrics.setText(
+            f"{snapshot['rate']} Hz · Sent {snapshot['count']} · Errors {snapshot['errors']} · "
+            f"Dropped {snapshot['dropped']} · History errors {snapshot['history_errors']}"
+        )
+        if snapshot["last"]:
+            text = json.dumps(snapshot["last"], indent=2, ensure_ascii=False)
+            if self.gcsPacket.toPlainText() != text:
+                self.gcsPacket.setPlainText(text)
 
     def _read_snapshot(self) -> dict[str, Any]:
         reader = getattr(self.backend, "workstation_settings_snapshot", None)
@@ -145,6 +307,8 @@ class SettingsWorkspace(QtWidgets.QWidget):
         return _mapping(self._gnss().get(section)).get(key, default)
 
     def _field_value(self, key: str) -> object:
+        if key in ("gcs_udp_ip", "gcs_udp_port", "gcs_method_id", "gcs_auto_start"):
+            return self._value(key, getattr(AppSettings, key))
         direct = self._snapshot.get(key)
         if direct is not None:
             return direct
@@ -478,6 +642,11 @@ class SettingsWorkspace(QtWidgets.QWidget):
 
     def settings_payload(self) -> dict[str, object]:
         payload = {key: self._widget_value(widget) for key, widget in self.settings_widgets.items()}
+        try:
+            IPv4Address(str(payload["gcs_udp_ip"]))
+        except ValueError as exc:
+            raise ValueError("Settings → GCS requires a valid IPv4 address.") from exc
+        payload["gcs_solver_id"], payload["gcs_solver_config_id"] = self.gcsSolver.currentData()
         payload["camera_sync_interval_s"] = (
             float(payload.get("camera_sync_interval_s") or 30.0) * 60.0
         )
@@ -602,7 +771,11 @@ class SettingsWorkspace(QtWidgets.QWidget):
     def refresh_from_backend(self) -> None:
         self._snapshot = self._read_snapshot()
         for key in self.settings_widgets:
+            if self._gcs_timer.isActive() and key.startswith("gcs_") and key != "gcs_auto_start":
+                continue
             self._set_widget_value(key, self._field_value(key))
+        if not self._gcs_timer.isActive():
+            self._restore_solver()
         self._set_measurement_fallback_order(
             self._value("measurement_method_fallback_order", ())
         )

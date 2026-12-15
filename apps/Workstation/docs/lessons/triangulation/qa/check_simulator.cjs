@@ -1,0 +1,87 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const root = path.resolve(process.argv[2] || path.join(__dirname, '..'));
+const M = require(path.join(root, 'simulation-model.js'));
+const R = require(path.join(root, 'simulator-render.js'));
+const reference = JSON.parse(fs.readFileSync(path.join(root, 'simulator-reference.json'), 'utf8'));
+const near = (a,b) => Math.abs(a-b)<1e-8+Math.abs(b)*1e-10;
+const vector = (a,b) => a.length===b.length && a.every((v,i)=>near(v,b[i]));
+const checks=[];
+const check=(name,ok)=>{assert(ok,name);checks.push(name);};
+const cases=[];
+for (const [index, c] of reference.cases.entries()) {
+  const inverse=M.G.calculate(c.reconstruction_input);
+  const expected=c.derived_actual_results;
+  if (expected) {
+    check(c.id+' core RDF',vector(inverse.point,expected.point_left_RDF_m));
+    check(c.id+' gap',near(inverse.gap,expected.gap_m));
+    const recovered=M.V.add(c.world_recovery_input.C_W_left_camera_m,M.G.mv(c.world_recovery_input.R_W_from_left_camera,inverse.point));
+    check(c.id+' independent world result',vector(recovered,expected.point_W_RDF_m));
+  } else check(c.id+' undefined',inverse.point===null && inverse.status==='rank_deficient');
+  let config=M.defaultConfig();
+  for (const key of ['left','right']) {
+    const pose=c.camera_truth_world[key];
+    config[key]={position:pose.C_W_m.slice(),angles:pose.angles_deg_yaw_Y_pitch_X_roll_Z.slice(),focal:pose.K.fx};
+  }
+  config.target.motion='static';
+  const truth=c.synthetic_truth_and_time.P_W_at_left_sample_m;
+  if (truth) config.target.position=truth.slice();
+  let manual=null;
+  if (index===2 || index===8) manual={left:c.reconstruction_input.leftPixel.slice(),right:c.reconstruction_input.rightPixel.slice()};
+  if (index===3) Object.assign(config.errors,{yawDeg:.5,baselinePct:3,focalPct:2});
+  if (index===4) { config.target={position:[1,2,10],motion:'orbit',amplitude:1.5,period:8};config.errors.delayMs=100; }
+  const time=c.synthetic_truth_and_time.left_sample_time_s;
+  const result=M.simulate(config,time,0,manual);
+  if ([5,6].includes(index)) check(c.id+' rejects unavailable real projection',result.status==='missing_observation'&&result.pointWorld===null);
+  else if (expected) {
+    check(c.id+' full simulator world',vector(result.pointWorld,expected.point_W_RDF_m));
+    check(c.id+' full simulator gap',near(result.gap,expected.gap_m));
+  } else check(c.id+' full simulator undefined',result.pointWorld===null);
+  cases.push({id:c.id,status:result.status,point_W_m:result.pointWorld,error_m:result.error,gap_m:result.gap,expected_W_m:expected?.point_W_RDF_m||null});
+}
+const config=M.defaultConfig();config.errors.sigma=1;config.target.motion='static';
+const one=M.simulate(config,1,25), two=M.simulate(config,1,25);
+check('same seed/index produces identical observation',JSON.stringify(one)===JSON.stringify(two));
+const biased=M.clone(config);biased.errors.yawDeg=.5;biased.errors.focalPct=2;biased.errors.baselinePct=3;
+const b=M.simulate(biased,1,25);
+check('reconstruction bias does not change physical pixel samples',JSON.stringify(one.observation.samples)===JSON.stringify(b.observation.samples));
+check('bias changes restoration input only',!vector(one.pointWorld,b.pointWorld));
+check('exactly six inverse fields',Object.keys(one.solverInput).sort().join(',')==='C,R,leftK,leftPixel,rightK,rightPixel');
+check('truth not passed into reconstruction',!('truth' in one.solverInput)&&!('truthLeft' in one.solverInput));
+const mc=M.monteCarlo(config,1,25,100), repeated=M.monteCarlo(config,1,25,100), adjacent=M.monteCarlo(config,1,26,100);
+check('MC deterministic snapshot',JSON.stringify(mc)===JSON.stringify(repeated));
+check('MC leaves live observation intact',JSON.stringify(one)===JSON.stringify(M.simulate(config,1,25)));
+check('adjacent MC batches do not slide shared samples',!mc.points.some(p=>adjacent.points.some(q=>JSON.stringify(p)===JSON.stringify(q))));
+check('MC is not the old live+100000 stream',!vector(mc.points[0],M.simulate(config,1,100025).pointWorld));
+const parallel=M.preset('parallel');
+assert.throws(()=>M.monteCarlo(parallel.config,0,0,100,parallel.manual),/수동/);checks.push('manual MC rejected');
+const snapshot=M.exportDocument({config:parallel.config,time:0,index:0,manual:parallel.manual,view:null});
+const restored=M.importDocument(JSON.stringify(snapshot));
+check('manual parallel snapshot round-trip retains no-solution',M.simulate(restored.config,restored.time,restored.index,restored.manual).status==='rank_deficient');
+const partial={left:[410,300],right:null},partialConfig=M.preset('outside').config;
+check('one manual point cannot synthesize an unobserved counterpart',M.simulate(partialConfig,0,0,partial).solverInput===null);
+const partialReadback=M.importDocument(JSON.stringify(M.exportDocument({config:partialConfig,time:0,index:0,manual:partial,view:null})));
+check('partial manual snapshot round-trip retains missing observation',partialReadback.manual.right===null&&M.simulate(partialReadback.config,0,0,partialReadback.manual).status==='missing_observation');
+const corrupt=M.clone(snapshot);delete corrupt.manual;
+assert.throws(()=>M.importDocument(JSON.stringify(corrupt)),/manual/);checks.push('missing manual cannot silently change experiment');
+const normalDoc=M.exportDocument({config,time:1,index:25,manual:null,view:{center:[1,1,5],yaw:20,elevation:18,distance:19}});
+const readback=M.importDocument(JSON.stringify(normalDoc));
+check('automatic JSON exact observation reproduction',JSON.stringify(M.simulate(readback.config,readback.time,readback.index))===JSON.stringify(one));
+assert.throws(()=>M.importDocument('{broken'),SyntaxError);checks.push('malformed JSON rejected');
+const bad=M.clone(normalDoc);bad.config.right.focal=0;assert.throws(()=>M.importDocument(JSON.stringify(bad)));checks.push('invalid calibration rejected');
+const view={center:[0,0,5],yaw:0,elevation:0,distance:10};
+const projected=R.screenProject([1,2,5],view,800,600);
+check('perspective projection matches hand oracle',near(projected.x,463)&&near(projected.y,426));
+check('ray intersects hand-defined world plane',vector(R.intersectZ(R.screenRay(463,426,view,800,600),5),[1,2,5]));
+const outside=M.simulate(M.preset('outside').config,0,0);
+const csv=M.csv([M.historyRow(one),M.historyRow(outside)]);
+fs.writeFileSync(path.join(root,'qa/simulator-export-fixture.csv'),csv);
+check('CSV labels world frame/units and missing outcome',csv.includes('truth_W_R_m')&&csv.includes('error_to_left_time_truth_m')&&csv.includes('missing_observation'));
+const norms=Array.from({length:2500},(_,i)=>M.noiseFor(17,i)).flat();
+const mean=norms.reduce((s,n)=>s+n,0)/norms.length, variance=norms.reduce((s,n)=>s+(n-mean)**2,0)/norms.length;
+check('generated Gaussian moments are plausible',Math.abs(mean)<.06&&variance>.9&&variance<1.1);
+check('default orbit remains visible over one full cycle',Array.from({length:241},(_,i)=>M.simulate(M.defaultConfig(),i/30,i)).every(sample=>sample.status==='forward'));
+const report={passed:true,checks:checks.length,check_names:checks,cases,monte_carlo:{count:mc.count,valid:mc.valid,rms_m:mc.rms,p95_m:mc.p95},noise_moments:{samples:norms.length,mean,variance},limits:'Synthetic mathematical and state checks; no field/hardware or actual keyboard validation.'};
+fs.writeFileSync(path.join(root,'qa/simulator-model-report.json'),JSON.stringify(report,null,2)+'\n');
+console.log(JSON.stringify({passed:true,checks:checks.length,real_reference_cases:reference.case_count,MC_valid:mc.valid,MC_rms_m:mc.rms}));

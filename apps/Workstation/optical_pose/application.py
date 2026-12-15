@@ -139,6 +139,8 @@ def prepare_selected_profile(
     previous_extrinsics = getattr(previous, "extrinsics", None)
     quality = dict(candidate.quality_metrics)
     reprojection_error = quality.get("reprojection_error_px")
+    if reprojection_error is None and candidate.method == "checkerboard-stereo-solver":
+        reprojection_error = quality.get("reprojection_rmse_px")
     if reprojection_error is None:
         reprojection_error = float(getattr(previous_extrinsics, "reprojection_error_px", 0.0))
     operating_zoom = intrinsics_snapshot["applicability"].get("operating_zoom_index")
@@ -170,6 +172,11 @@ def prepare_selected_profile(
         metadata={
             "schema": "optical-pose-selected-extrinsics-v1",
             "candidate_id": candidate.candidate_id,
+            **{
+                name: getattr(candidate, name)
+                for name in ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "batch_id")
+                if getattr(candidate, name)
+            },
             "effective_from_pair_sequence": selection.effective_from_pair_sequence,
             "selected_dofs": list(selection.selected_dofs.selected_names),
             "rotation_observation_zoom_index": rotation_zoom,
@@ -177,6 +184,15 @@ def prepare_selected_profile(
             "operating_intrinsics_profile_sha256": operating_profile.profile_sha256,
             "previous_profile_id": selection.previous_profile_id,
             "coordinate_contract": "OpenCV optical RDF; X_right=R_right_from_left*X_left+T metres",
+            **(
+                {
+                    "pose_roles": {"left": "reference_prior_anchor", "right": "estimated_relative_pose"},
+                    "left_pose": _pose_mapping(poses[0]),
+                    "right_pose": _pose_mapping(poses[1]),
+                }
+                if candidate.method == "checkerboard-stereo-solver"
+                else {}
+            ),
             **(
                 {
                     "yaw90_reference": json.loads(candidate.reference_evidence_json),
@@ -305,15 +321,26 @@ class OpticalProfileApplication:
         mask = candidate.optimized_dofs
         if not mask.selected_names:
             raise ValueError("candidate did not optimize any pose DOF")
+        prior_left, prior_right = self.registry._candidate_priors[candidate_id]
+        checkerboard_reference = candidate.method == "checkerboard-stereo-solver"
+        if checkerboard_reference:
+            # Board stereo observes only right<-left. The left absolute NED
+            # anchor is immutable reference evidence, never a measured DOF.
+            if candidate.left_pose_ned != prior_left:
+                raise ValueError("Checkerboard left reference anchor differs from recorded prior")
+            if set(mask.selected_names) != set(POSE_DOF_NAMES):
+                raise ValueError("Checkerboard relative pose must own all six right-camera DOF")
         side_observable = {side: dict(values) for side, values in candidate.observability_by_side}
+        required_sides = ("right",) if checkerboard_reference else ("left", "right")
         unobservable = tuple(
             name
             for name in mask.selected_names
-            if not all(side_observable[side].get(name, False) for side in ("left", "right"))
+            if not all(side_observable[side].get(name, False) for side in required_sides)
         )
         if unobservable:
             raise ValueError(
-                "candidate optimized DOF are not observable on both camera sides: " + ", ".join(unobservable)
+                ("Checkerboard relative pose DOF are not observable on right camera: " if checkerboard_reference
+                 else "candidate optimized DOF are not observable on both camera sides: ") + ", ".join(unobservable)
             )
         # Legacy callers may still send the former UI mask. Accept it only
         # when it exactly matches the owner-derived candidate contract; a
@@ -351,14 +378,14 @@ class OpticalProfileApplication:
         # Resolve every non-I/O persistence precondition before any active or
         # active-like owner field is changed. Actual write failures remain
         # rollback-protected below.
-        prior_left, prior_right = self.registry._candidate_priors[candidate_id]
         left_parameters, right_parameters = apply_candidate_with_constraints(
             candidate,
             mask,
             prior_left,
             prior_right,
         )
-        active = (left_parameters.to_camera_pose_ned(), right_parameters.to_camera_pose_ned())
+        active = (prior_left if checkerboard_reference else left_parameters.to_camera_pose_ned(),
+                  right_parameters.to_camera_pose_ned())
         next_pair_sequence = inputs.next_pair_sequence
         previous_profile = inputs.previous_profile
         previous = str(getattr(previous_profile, "profile_id", "") or "")

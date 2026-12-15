@@ -58,6 +58,9 @@ def _candidate_mapping(candidate: OpticalPoseCandidate) -> dict[str, Any]:
         "uncertainty_metrics": dict(candidate.uncertainty_metrics),
         "created_utc_ns": candidate.created_utc_ns,
     }
+    # Omit empty optional identity fields so historical canonical mappings
+    # and their profile hashes retain exactly the previous bytes.
+    mapping.update(_solver_identity(candidate))
     if candidate.method in {"gnss-constrained-mountain-uv", "cloud-far-field-rotation"}:
         relative_pose = candidate.stereo_pose_rdf
         mapping["relative_pose_rdf"] = {
@@ -71,6 +74,14 @@ def _candidate_mapping(candidate: OpticalPoseCandidate) -> dict[str, Any]:
         mapping["yaw90_reference"] = json.loads(candidate.reference_evidence_json)
         mapping["pose_roles"] = {"left": "assumed_reference", "right": "derived_from_reference_and_images"}
     return mapping
+
+
+def _solver_identity(candidate: OpticalPoseCandidate) -> dict[str, str]:
+    return {
+        name: getattr(candidate, name)
+        for name in ("solver_id", "solver_config_id", "solver_run_id", "observation_set_id", "batch_id")
+        if getattr(candidate, name)
+    }
 
 
 def candidate_mapping_with_prior(
@@ -134,16 +145,17 @@ class OpticalCandidateRegistry:
         self._selection_history[:] = list(snapshot.get("selection_history") or ())
 
     def latest_poses(self) -> tuple[dict[str, Any], ...]:
-        """Return the most recently solved candidate per method, unapplied included.
+        """Return the latest candidate per method/solver config, unapplied included.
 
         This is a read-only preview accessor for geometry-comparison displays;
         it never mutates ``active_intrinsics``/``selected_extrinsics_profile``.
         """
-        latest_by_method: dict[str, OpticalPoseCandidate] = {}
+        latest_by_method: dict[tuple[str, str, str], OpticalPoseCandidate] = {}
         for candidate in self._candidates.values():
-            current = latest_by_method.get(candidate.method)
-            if current is None or candidate.created_utc_ns > current.created_utc_ns:
-                latest_by_method[candidate.method] = candidate
+            key = (candidate.method, candidate.solver_id, candidate.solver_config_id)
+            current = latest_by_method.get(key)
+            if current is None or (candidate.created_utc_ns or 0) > (current.created_utc_ns or 0):
+                latest_by_method[key] = candidate
         active_candidate_id = "" if self._active_selection is None else self._active_selection.candidate_id
         rows: list[dict[str, Any]] = []
         for candidate in latest_by_method.values():
@@ -152,6 +164,7 @@ class OpticalCandidateRegistry:
                 {
                     "candidate_id": candidate.candidate_id,
                     "method": candidate.method,
+                    **_solver_identity(candidate),
                     "left_pose_ned": candidate.left_pose_ned,
                     "right_pose_ned": candidate.right_pose_ned,
                     "optimized_dofs": candidate.optimized_dofs.selected_names,

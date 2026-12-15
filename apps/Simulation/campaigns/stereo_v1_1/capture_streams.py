@@ -15,10 +15,15 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from campaigns.stereo_v1_1.collection_contract import load_collection_contract, validate_collection_contract
+from campaigns.stereo_v1_1.raw_px4 import topic_specs
 
 
 STREAM_TOPICS = {
@@ -115,7 +120,8 @@ def _stop_owned(processes: dict[str, subprocess.Popen]) -> dict[str, int]:
 
 
 def capture(attempt_dir: Path, duration_s: float | None = None, compression: str = "zstd",
-            protocol_version: str = "1.1") -> dict:
+            protocol_version: str = "1.1", collection_contract: dict | None = None) -> dict:
+    collection_contract = validate_collection_contract(collection_contract)
     if compression not in ("none", "zstd"):
         raise ValueError("compression must be none or zstd")
     attempt_dir = attempt_dir.resolve()
@@ -123,9 +129,15 @@ def capture(attempt_dir: Path, duration_s: float | None = None, compression: str
         raise ValueError("attempt directory must already exist")
     if protocol_version not in ("1.1", "1.2"):
         raise ValueError("unsupported capture protocol version")
+    if collection_contract is not None and protocol_version != "1.2":
+        raise ValueError("CollectionContract raw_only requires capture protocol 1.2")
     topics_by_stream = dict(STREAM_TOPICS)
     if protocol_version == "1.2":
         topics_by_stream["state"] = V12_STATE_TOPICS
+    if collection_contract is not None:
+        for spec in topic_specs():
+            stream = spec["stream"]
+            topics_by_stream[stream] = (*topics_by_stream.get(stream, ()), spec["topic"])
     raw_root = attempt_dir / "raw_images_or_lossless_bag"
     raw_root.mkdir(exist_ok=False)
     processes: dict[str, subprocess.Popen] = {}
@@ -156,6 +168,8 @@ def capture(attempt_dir: Path, duration_s: float | None = None, compression: str
             "capture_mode": "short_test" if duration_s is not None else "campaign_attempt",
             "compression": compression,
         }
+        if collection_contract is not None:
+            ready["collection_contract"] = collection_contract
         (attempt_dir / "capture_ready.json").write_text(
             json.dumps(ready, indent=2) + "\n", encoding="utf-8"
         )
@@ -208,6 +222,9 @@ def capture(attempt_dir: Path, duration_s: float | None = None, compression: str
         "protocol_version": protocol_version,
         "streams": streams,
     }
+    if collection_contract is not None:
+        result["collection_contract"] = collection_contract
+        result["px4_raw_message_policy"] = "complete serialized messages in three device-specific bags; no timestamp conversion"
     result_path = attempt_dir / "raw_capture_summary.json"
     with result_path.open("x", encoding="utf-8") as handle:
         json.dump(result, handle, ensure_ascii=False, indent=2, allow_nan=False)
@@ -223,12 +240,14 @@ def main() -> int:
     parser.add_argument("--duration-s", type=float)
     parser.add_argument("--compression", choices=("none", "zstd"), default="zstd")
     parser.add_argument("--protocol-version", choices=("1.1", "1.2"), default="1.1")
+    parser.add_argument("--collection-contract-json", type=Path)
     args = parser.parse_args()
     if args.duration_s is not None and args.duration_s < 5:
         parser.error("short capture duration must be at least 5 seconds")
     signal.signal(signal.SIGINT, _request_stop)
     signal.signal(signal.SIGTERM, _request_stop)
-    result = capture(args.attempt_dir, args.duration_s, args.compression, args.protocol_version)
+    result = capture(args.attempt_dir, args.duration_s, args.compression, args.protocol_version,
+                     load_collection_contract(args.collection_contract_json))
     print(json.dumps({"status": result["status"], "failure_reason": result["failure_reason"],
                       "message_counts": {k: v["topic_counts"]
                                          for k, v in result["streams"].items()}}, ensure_ascii=False))
