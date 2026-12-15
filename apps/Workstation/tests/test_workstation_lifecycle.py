@@ -293,7 +293,7 @@ def test_workstation_shell_navigation_and_close() -> None:
     assert window.measurement.findChild(
         QtWidgets.QWidget, "measurementPackageNewMeasurement"
     ) is None
-    assert window.measurement.control_buttons["detection.toggle"].text() == "측정 시작"
+    assert window.measurement.control_buttons["detection.toggle"].text() == "Start Measurement"
     assert window.measurement.finalize_session_button.isHidden()
     assert not window.measurement.findChildren(QtWidgets.QLabel, "measurementResultStatus")
     assert any(

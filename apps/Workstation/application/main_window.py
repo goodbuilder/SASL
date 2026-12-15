@@ -1835,7 +1835,7 @@ class WorkstationMainWindow(QtWidgets.QMainWindow):
             "detection.toggle",
             "측정 종료"
             if detection and detection.state in {"RUNNING", "STARTING"}
-            else "측정 시작",
+            else "Start Measurement",
         )
         self.commands.set_text(
             "recording.toggle",

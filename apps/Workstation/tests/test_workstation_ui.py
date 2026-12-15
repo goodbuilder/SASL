@@ -571,7 +571,7 @@ def test_method_readiness_failures_remain_visible_without_disabling_global_start
     button = window.measurement.control_buttons["detection.toggle"]
     assert action.isEnabled(), case
     assert button.isEnabled(), case
-    assert action.text() == "측정 시작"
+    assert action.text() == "Start Measurement"
     assert window.commands.invoke("detection.toggle") is True
     assert backend.calls == [
         (

@@ -40,7 +40,7 @@
       <item>
        <widget class="QPushButton" name="detectionButton">
         <property name="text">
-         <string>측정 시작</string>
+         <string>Start Measurement</string>
         </property>
         <property name="toolTip">
          <string>Request Measurement start/stop at any lifecycle state. Unsafe requests are reported by the runtime without disabling this control.</string>

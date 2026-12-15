@@ -1277,7 +1277,7 @@ class MeasurementWorkspace(QtWidgets.QWidget):
             "측정 종료"
             if run_state in {"RUNNING", "STOPPING"}
             or detection_state in {"RUNNING", "STARTING"}
-            else "측정 시작"
+            else "Start Measurement"
         )
         self.control_buttons["camera.toggle"].setEnabled(not recording_locked)
         # Keep the operator command available in every lifecycle state.  The

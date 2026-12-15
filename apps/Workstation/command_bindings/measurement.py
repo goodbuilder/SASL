@@ -12,7 +12,7 @@ def register_measurement_primary(registry, *, toggle_detection) -> None:
     registry.register(
         CommandSpec(
             "detection.toggle",
-            "측정 시작",
+            "Start Measurement",
             "Create a Measurement and start Detection, or stop and automatically save the active Measurement.",
             "detection",
             toggle_detection,

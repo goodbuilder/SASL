@@ -349,7 +349,7 @@ def test_hierarchical_controls_drive_two_measurements_then_close() -> None:
     assert workspace.measurement_status_label.text() == "Measurement: NONE"
     assert workspace.session_step_label.text() == "Next: 측정 시작"
     assert workspace.control_buttons["detection.toggle"].isEnabled()
-    assert workspace.control_buttons["detection.toggle"].text() == "측정 시작"
+    assert workspace.control_buttons["detection.toggle"].text() == "Start Measurement"
 
     # CameraStreamLifecycleController performs this child creation before it
     # reserves Detection; this presentation test projects the resulting state.
